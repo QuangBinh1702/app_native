@@ -1,0 +1,15 @@
+# ChromaDB for app_native face embeddings
+# From repo root: docker compose -f app_native/docker-compose.yml up -d
+services:
+  chroma:
+    image: chromadb/chroma:0.5.23
+    ports:
+      - "8000:8000"
+    volumes:
+      - chroma_app_native_data:/chroma/chroma
+    environment:
+      IS_PERSISTENT: "TRUE"
+      ANONYMIZED_TELEMETRY: "FALSE"
+
+volumes:
+  chroma_app_native_data:
