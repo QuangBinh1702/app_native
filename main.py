@@ -22,7 +22,12 @@ def main() -> int:
     print(
         f"Using Chroma at {cfg.chroma_http_base}, collection '{cfg.chroma_collection}'"
     )
-    attendance = AttendanceHttpClient(cfg.checkin_url, cfg.checkout_url)
+    attendance = AttendanceHttpClient(
+        checkin_url=cfg.checkin_url,
+        checkout_url=cfg.checkout_url,
+        base_url=cfg.api_base_url,
+        token=cfg.api_token
+    )
     try:
         controller = FaceController(cfg, store, attendance)
     except Exception as exc:

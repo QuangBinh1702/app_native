@@ -24,6 +24,11 @@ class NativeAppConfig:
 
     checkin_url: str = (os.environ.get("APP_NATIVE_CHECKIN_URL") or "").strip()
     checkout_url: str = (os.environ.get("APP_NATIVE_CHECKOUT_URL") or "").strip()
+    api_base_url: str = (os.environ.get("APP_NATIVE_BASE_URL") or "https://manage.dutai.site/api/v1").strip()
+    api_token: str = (os.environ.get("APP_NATIVE_TOKEN") or "").strip()
+
+    capacity_max: int = int(os.environ.get("CAPACITY_MAX", "20"))
+    capacity_poll_interval: int = int(os.environ.get("CAPACITY_POLL_INTERVAL", "300"))
 
     ai_backend: str = "auto"
     recognizer: str = RECOGNIZER_TYPE

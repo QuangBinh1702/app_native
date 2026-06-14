@@ -8,9 +8,11 @@ import requests
 class AttendanceHttpClient:
     """POST multipart: ``user_ids`` (string) + optional ``image`` (JPEG bytes)."""
 
-    def __init__(self, checkin_url: str, checkout_url: str, timeout_sec: float = 30.0):
+    def __init__(self, checkin_url: str, checkout_url: str, timeout_sec: float = 30.0, base_url: str = "", token: str = ""):
         self.checkin_url = (checkin_url or "").strip()
         self.checkout_url = (checkout_url or "").strip()
+        self.base_url = (base_url or "").strip().rstrip('/')
+        self.token = (token or "").strip()
         self.timeout_sec = timeout_sec
 
     def urls_configured(self) -> bool:
@@ -179,3 +181,32 @@ class AttendanceHttpClient:
             "status_code": r.status_code,
             "body": body,
         }
+
+    def create_violation(self, user_id: int, reason: str, violation_type: str) -> dict[str, Any]:
+        if not self.base_url:
+            return {"success": False, "message": "APP_NATIVE_BASE_URL chưa cấu hình"}
+            
+        url = f"{self.base_url}/violations"
+        headers = {}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+            
+        payload = {
+            "user_id": int(user_id),
+            "reason": reason,
+            "violation_type": violation_type,
+        }
+        
+        try:
+            r = requests.post(
+                url,
+                json=payload,
+                headers=headers,
+                timeout=self.timeout_sec,
+            )
+            body = r.json() if r.text else {}
+            if r.ok:
+                return {"success": True, "message": "Tạo vi phạm thành công", "data": body.get("data")}
+            return {"success": False, "message": body.get("message") or f"HTTP {r.status_code}"}
+        except Exception as e:
+            return {"success": False, "message": str(e)}

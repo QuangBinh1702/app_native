@@ -29,6 +29,8 @@ import config.settings as settings
 from face_controller import FaceController
 from module.registration_worker import RegistrationWorker
 from ui.robot_theme import ROBOT_STYLE, get_robot_icon
+from capacity_client import CapacityClient
+from ui.capacity_widget import CapacityWidget
 
 
 class MainWindow(QWidget):
@@ -80,6 +82,21 @@ class MainWindow(QWidget):
 
         # Current Camera Target
         self.active_camera_label = None
+
+        # Capacity Monitor
+        self.capacity_widget = CapacityWidget(self)
+        self.capacity_widget.move(20, 20)
+        self.capacity_widget.raise_()
+
+        cfg = self.controller.cfg
+        self.capacity_client = CapacityClient(
+            base_url=cfg.api_base_url,
+            token=cfg.api_token,
+            poll_interval=cfg.capacity_poll_interval
+        )
+        self.capacity_client.on_capacity_change(self.capacity_widget.notify)
+        self.capacity_client.trigger_initial_fetch()
+        self.capacity_client.subscribe_sse()
 
     def _init_home_view(self):
         view = QWidget()
@@ -617,3 +634,10 @@ class MainWindow(QWidget):
         self._executor.shutdown(wait=False, cancel_futures=True)
         self.controller.close()
         super().closeEvent(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, 'capacity_widget') and self.capacity_widget is not None:
+            x = self.width() - self.capacity_widget.width() - 20
+            y = 20
+            self.capacity_widget.move(x, y)

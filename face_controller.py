@@ -457,3 +457,26 @@ class FaceController:
         except Exception as e:
             print(f"[FaceController] Lỗi xóa thành viên {user_id}: {e}")
             return False
+
+    def _check_no_show(self, scheduled_user_id: int, scheduled_start) -> None:
+        from datetime import datetime
+        elapsed = (datetime.now() - scheduled_start).total_seconds() / 60
+        if elapsed >= 15:
+            # Gọi synchronous trong background thread hoặc gọi thẳng (có thể block nhẹ)
+            try:
+                res = self.attendance.create_violation(
+                    user_id=scheduled_user_id,
+                    reason="Vắng mặt — không check-in sau 15 phút",
+                    violation_type="ABSENT",
+                )
+                print(f"[FaceController] check_no_show result: {res}")
+            except Exception as e:
+                print(f"[FaceController] check_no_show error: {e}")
+
+    def _check_overstay(self, user_id: int, scheduled_end) -> bool:
+        from datetime import datetime
+        now = datetime.now()
+        # Hiện tại app native chưa đồng bộ trạng thái checkout của user nên trả về now > scheduled_end
+        # TODO: Bổ sung _is_checked_out(user_id) khi có API lịch trình cụ thể
+        return now > scheduled_end
+
