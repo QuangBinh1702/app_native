@@ -44,7 +44,7 @@ class CapacityClient:
                 try:
                     print("[CapacityClient] Connecting to SSE stream...")
                     resp = requests.get(
-                        f"{self.base_url}/meetings/events",
+                        f"{self.base_url}/meetings/events/stream",
                         headers=self.headers,
                         stream=True,
                         timeout=300, # prevent hanging indefinitely

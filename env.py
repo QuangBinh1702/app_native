@@ -24,8 +24,6 @@ class NativeAppConfig:
 
     checkin_url: str = (os.environ.get("APP_NATIVE_CHECKIN_URL") or "").strip()
     checkout_url: str = (os.environ.get("APP_NATIVE_CHECKOUT_URL") or "").strip()
-    api_base_url: str = (os.environ.get("APP_NATIVE_BASE_URL") or "https://manage.dutai.site/api/v1").strip()
-    api_token: str = (os.environ.get("APP_NATIVE_TOKEN") or "").strip()
 
     capacity_max: int = int(os.environ.get("CAPACITY_MAX", "20"))
     capacity_poll_interval: int = int(os.environ.get("CAPACITY_POLL_INTERVAL", "300"))
@@ -39,6 +37,16 @@ class NativeAppConfig:
     @property
     def chroma_http_base(self) -> str:
         return f"http://{self.chroma_host}:{self.chroma_port}"
+
+    @property
+    def api_base_url(self) -> str:
+        if self.checkin_url and "/meetings/check-in" in self.checkin_url:
+            return self.checkin_url.split("/meetings/check-in")[0]
+        return "http://localhost:8000/api/v1"
+
+    @property
+    def api_token(self) -> str:
+        return ""
 
     def attendance_urls_ok(self) -> bool:
         return bool(self.checkin_url and self.checkout_url)
