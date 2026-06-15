@@ -1,3 +1,4 @@
+import html
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 
@@ -28,7 +29,7 @@ from PySide6.QtWidgets import (
 import config.settings as settings
 from face_controller import FaceController
 from module.registration_worker import RegistrationWorker
-from ui.robot_theme import ROBOT_STYLE, get_robot_icon
+from ui.robot_theme import ROBOT_STYLE, get_robot_icon, robot_icon_png_data_uri
 
 
 class MainWindow(QWidget):
@@ -268,6 +269,7 @@ class MainWindow(QWidget):
         self.att_status_label = QLabel("Scanning for credentials...")
         self.att_status_label.setObjectName("statusMsg")
         self.att_status_label.setWordWrap(True)
+        self.att_status_label.setTextFormat(Qt.TextFormat.RichText)
         self.att_status_label.setAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
         )
@@ -547,12 +549,39 @@ class MainWindow(QWidget):
                 self.att_status_label.setText(f"Error: {exc}")
 
     def _handle_identify_result(self, res: dict) -> None:
+        align_default = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
         if not res.get("ok"):
-            self.att_status_label.setText(
-                f"<div style='color: #94a3b8; font-size: 18px;'>{res.get('message', 'Error')}</div>"
-            )
+            if res.get("status") == "fake_face":
+                self.att_status_label.setAlignment(
+                    Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop
+                )
+                msg = html.escape(
+                    res.get("message", "PHÁT HIỆN KHUÔN MẶT GIẢ MẠO")
+                )
+                icon_uri = robot_icon_png_data_uri("alert_triangle", 84)
+                img_block = (
+                    f'<img src="{icon_uri}" width="84" height="84"/>'
+                    if icon_uri
+                    else '<span style="font-size: 72px; line-height: 1;">⚠️</span>'
+                )
+                html_alert = f"""<div style="text-align: center;">
+<div style="margin-bottom: 8px;">{img_block}</div>
+<div style="color: #fecaca; font-size: 28px; font-weight: 800; letter-spacing: 0.04em; line-height: 1.25;">
+{msg}
+</div>
+<div style="color: #94a3b8; font-size: 15px; margin-top: 14px; font-weight: 500;">
+Quay mặt trực tiếp vào camera — không dùng ảnh hay video.
+</div>
+</div>"""
+                self.att_status_label.setText(html_alert)
+            else:
+                self.att_status_label.setAlignment(align_default)
+                self.att_status_label.setText(
+                    f"<div style='color: #94a3b8; font-size: 18px;'>{html.escape(str(res.get('message', 'Error')))}</div>"
+                )
             return
 
+        self.att_status_label.setAlignment(align_default)
         name = res.get("user_name", "Người lạ")
         uid = res.get("user_id")
         match = res.get("match_percent", 0.0)

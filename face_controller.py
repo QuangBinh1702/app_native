@@ -177,7 +177,7 @@ class FaceController:
             return {
                 "ok": False,
                 "status": "fake_face",
-                "message": "Khuôn mặt không đạt kiểm tra liveness",
+                "message": "PHÁT HIỆN KHUÔN MẶT GIẢ MẠO",
                 "liveness": liveness,
             }
         emb = face.get("embedding")

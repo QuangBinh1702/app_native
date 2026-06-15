@@ -5,6 +5,8 @@ description = "Standalone desktop: vision stack (vendored src/config), Chroma, H
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
+    # Linux aarch64 with glibc 2.31–2.38: PySide6>=6.8.1 wheels are manylinux_2_39 only; keep an upper bound there.
+    "PySide6>=6.6.0,<6.8.1; sys_platform == 'linux' and platform_machine == 'aarch64'",
     "PySide6>=6.6.0",
     "numpy>=1.24.0",
     "opencv-python>=4.8.0",

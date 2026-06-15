@@ -32,7 +32,7 @@ for d in [MODELS_DIR, DATA_DIR, FACE_DB_DIR, CALIBRATION_DIR]:
     d.mkdir(parents=True, exist_ok=True)
 
 # ========== Camera ==========
-CAMERA_INDEX = int(os.getenv("CAMERA_INDEX", "0"))
+CAMERA_INDEX = int(os.getenv("CAMERA_INDEX", "4"))
 # Output frame size used by the pipeline/UI. Changing this must not change camera FOV.
 CAMERA_WIDTH = int(os.getenv("CAMERA_WIDTH", "640"))
 CAMERA_HEIGHT = int(os.getenv("CAMERA_HEIGHT", "480"))

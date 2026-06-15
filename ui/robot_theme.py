@@ -1,5 +1,5 @@
 from PySide6.QtGui import QIcon, QPixmap, QPainter
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize, Qt
 from PySide6.QtSvg import QSvgRenderer
 import base64
 
@@ -11,6 +11,7 @@ ICONS_SVG = {
     "arrow_left": """<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#e1e2ec" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>""",
     "trash": """<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffb4ab" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>""",
     "refresh": """<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#e1e2ec" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>""",
+    "alert_triangle": """<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>""",
 }
 
 def get_robot_icon(name: str, size: int = 24) -> QIcon:
@@ -29,7 +30,23 @@ def get_robot_icon(name: str, size: int = 24) -> QIcon:
     
     return QIcon(pixmap)
 
-"""Robot/Innovation Space design tokens and QSS for PySide6."""
+
+def robot_icon_png_data_uri(name: str, size: int = 72) -> str:
+    """PNG data URI for QLabel rich text `<img>` (SVG-in-HTML is unreliable)."""
+    icon = get_robot_icon(name, size)
+    pix = icon.pixmap(QSize(size, size))
+    if pix.isNull():
+        return ""
+    ba = QByteArray()
+    buf = QBuffer(ba)
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    pix.save(buf, "PNG")
+    buf.close()
+    raw = bytes(ba)
+    return "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
+
+
+# Robot / Innovation Space design tokens and QSS for PySide6.
 
 ROBOT_COLORS = {
     "bg_dark": "#020617",  # Deep Slate Navy

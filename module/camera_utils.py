@@ -175,9 +175,15 @@ def _open_camera_linux(index, width, height, fps):
             return cap
         print(f"  ✗ Không mở được {CAMERA_DEVICE}")
 
-    # 2. Scan indices với V4L2
-    scan_range = range(10)
-    for idx in (scan_range if index is None else [index]):
+    # 2. V4L2: ưu tiên index đã cấu hình, sau đó quét 0..9 (nhiều board có /dev/video* nhưng chỉ một node thật sự capture).
+    scan_order: list[int | str] = []
+    if index is not None:
+        scan_order.append(index)
+        scan_order.extend(i for i in range(10) if i != index)
+    else:
+        scan_order.extend(range(10))
+
+    for idx in scan_order:
         print(f"  Thử camera {idx} / V4L2...")
         cap = _try_formats_linux(idx, cv2.CAP_V4L2, width, height, fps)
         if cap:
