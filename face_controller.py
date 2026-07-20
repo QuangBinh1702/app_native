@@ -96,6 +96,9 @@ class FaceController:
         liveness_release = getattr(self.liveness, "release", None)
         if callable(liveness_release):
             liveness_release()
+        close_attendance = getattr(self.attendance, "close", None)
+        if callable(close_attendance):
+            close_attendance()
 
     @staticmethod
     def _valid_embedding(emb: np.ndarray | None) -> bool:

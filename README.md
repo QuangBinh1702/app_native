@@ -66,3 +66,4 @@ Model lớn nên quản lý riêng (copy hoặc script tải) vào `app_native/m
 - **Chroma**: `docker compose -f docker-compose.yml up -d` trong `app_native/`.
 
 uv run python -m native
+uv run python main.py 

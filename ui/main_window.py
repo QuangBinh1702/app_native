@@ -78,6 +78,11 @@ class MainWindow(QWidget):
         self._worker_timer.timeout.connect(self._poll_worker_results)
         self._worker_timer.start(40)
 
+        self._sync_status_timer = QTimer(self)
+        self._sync_status_timer.timeout.connect(self._update_sync_status)
+        self._sync_status_timer.start(1000)
+        self._update_sync_status()
+
         # Current Camera Target
         self.active_camera_label = None
 
@@ -272,6 +277,11 @@ class MainWindow(QWidget):
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
         )
         actions_layout.addWidget(self.att_status_label)
+
+        self.sync_status_label = QLabel("Đồng bộ web sẵn sàng. Đang chờ: 0 | Đã đồng bộ: 0")
+        self.sync_status_label.setObjectName("statusMsg")
+        self.sync_status_label.setWordWrap(True)
+        actions_layout.addWidget(self.sync_status_label)
 
         actions_layout.addStretch()
 
@@ -591,6 +601,7 @@ class MainWindow(QWidget):
 
     def _on_clock_in(self) -> None:
         r = self.controller.clock_in()
+        self._update_sync_status()
         if r.get("success"):
             QMessageBox.information(self, "Clock In", r.get("message", "OK"))
         else:
@@ -598,10 +609,42 @@ class MainWindow(QWidget):
 
     def _on_clock_out(self) -> None:
         r = self.controller.clock_out()
+        self._update_sync_status()
         if r.get("success"):
             QMessageBox.information(self, "Clock Out", r.get("message", "OK"))
         else:
             QMessageBox.warning(self, "Clock Out", r.get("message", "Error"))
+
+    def _update_sync_status(self) -> None:
+        label = getattr(self, "sync_status_label", None)
+        if label is None:
+            return
+
+        status_fn = getattr(self.controller.attendance, "sync_status", None)
+        if not callable(status_fn):
+            label.setText("Chưa đọc được trạng thái đồng bộ web.")
+            return
+
+        status = status_fn()
+        waiting = int(status.get("waiting", 0))
+        permanent_failed = int(status.get("permanent_failed", 0))
+        synced = int(status.get("synced", 0))
+
+        if not self.controller.attendance.urls_configured():
+            label.setText("Đồng bộ web chưa bật: thiếu URL check-in/check-out.")
+        elif permanent_failed:
+            label.setText(
+                f"Đồng bộ web cần kiểm tra. Đang chờ: {waiting} | "
+                f"Lỗi cần xử lý: {permanent_failed} | Đã đồng bộ: {synced}"
+            )
+        elif waiting:
+            label.setText(
+                f"Đang chờ đồng bộ web: {waiting} | Đã đồng bộ: {synced}"
+            )
+        else:
+            label.setText(
+                f"Đồng bộ web sẵn sàng. Đang chờ: 0 | Đã đồng bộ: {synced}"
+            )
 
     def closeEvent(self, event) -> None:  # noqa: N802
         if self._reg_thread and self._reg_thread.isRunning():
@@ -612,6 +655,7 @@ class MainWindow(QWidget):
 
         self._preview_timer.stop()
         self._worker_timer.stop()
+        self._sync_status_timer.stop()
         if self._identify_future is not None and not self._identify_future.done():
             self._identify_future.cancel()
         self._executor.shutdown(wait=False, cancel_futures=True)

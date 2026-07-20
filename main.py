@@ -3,6 +3,7 @@
 import sys
 from PySide6.QtWidgets import QApplication, QMessageBox
 from attendance_client import AttendanceHttpClient
+from attendance_sync import AttendanceSyncQueue
 from embedding_store import EmbeddingStore
 from env import NativeAppConfig
 from face_controller import FaceController
@@ -22,10 +23,17 @@ def main() -> int:
     print(
         f"Using Chroma at {cfg.chroma_http_base}, collection '{cfg.chroma_collection}'"
     )
-    attendance = AttendanceHttpClient(cfg.checkin_url, cfg.checkout_url)
+    sync_queue = AttendanceSyncQueue()
+    attendance = AttendanceHttpClient(
+        cfg.checkin_url,
+        cfg.checkout_url,
+        sync_queue=sync_queue,
+    )
+    attendance.start_sync_worker(interval_sec=cfg.sync_interval_sec)
     try:
         controller = FaceController(cfg, store, attendance)
     except Exception as exc:
+        attendance.close()
         print(exc, file=sys.stderr)
         app = QApplication(sys.argv)
         QMessageBox.critical(None, "Khởi tạo", str(exc))

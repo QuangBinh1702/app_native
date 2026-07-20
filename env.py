@@ -24,6 +24,9 @@ class NativeAppConfig:
 
     checkin_url: str = (os.environ.get("APP_NATIVE_CHECKIN_URL") or "").strip()
     checkout_url: str = (os.environ.get("APP_NATIVE_CHECKOUT_URL") or "").strip()
+    sync_interval_sec: float = float(
+        os.environ.get("APP_NATIVE_SYNC_INTERVAL_SEC", "10.0")
+    )
 
     ai_backend: str = "auto"
     recognizer: str = RECOGNIZER_TYPE
