@@ -48,7 +48,7 @@ CAMERA_PIXEL_FORMAT = os.getenv("CAMERA_PIXEL_FORMAT", "auto").upper()  # auto|M
 
 # ========== Face Detection (SCRFD) ==========
 SCRFD_MODEL_PATH = str(MODELS_DIR / "scrfd_det.onnx")
-SCRFD_RKNN_PATH = str(MODELS_DIR / "scrfd_det.rknn")
+SCRFD_RKNN_PATH = os.getenv("SCRFD_RKNN_PATH", str(MODELS_DIR / "scrfd_det.rknn"))
 DETECTION_THRESHOLD = 0.3  # Tuned value
 NMS_THRESHOLD = 0.4
 DETECTION_INPUT_SIZE = _parse_size_env("DETECTION_INPUT_SIZE", (320, 320))
@@ -79,14 +79,20 @@ PIPELINE_QUEUE_SIZE = int(os.getenv("PIPELINE_QUEUE_SIZE", "3"))
 
 # ========== Face Recognition (ArcFace / GhostFace) ==========
 RECOGNIZER_TYPE = "arcface"  # Tuned: arcface performs better
-ARCFACE_MODEL_PATH = str(MODELS_DIR / "arcface_rec.onnx")
-ARCFACE_RKNN_PATH = str(MODELS_DIR / "arcface_rec.rknn")
-GHOSTFACENET_MODEL_PATH = str(MODELS_DIR / "ghostface_rec.onnx")
-GHOSTFACENET_RKNN_PATH = str(MODELS_DIR / "ghostface_rec.rknn")
+ARCFACE_MODEL_PATH = os.getenv("ARCFACE_MODEL_PATH", str(MODELS_DIR / "arcface_rec.onnx"))
+ARCFACE_RKNN_PATH = os.getenv("ARCFACE_RKNN_PATH", str(MODELS_DIR / "arcface_rec.rknn"))
+GHOSTFACENET_MODEL_PATH = os.getenv(
+    "GHOSTFACENET_MODEL_PATH",
+    str(MODELS_DIR / "ghostface_rec.onnx"),
+)
+GHOSTFACENET_RKNN_PATH = os.getenv(
+    "GHOSTFACENET_RKNN_PATH",
+    str(MODELS_DIR / "ghostface_rec.rknn"),
+)
 RECOGNITION_MARGIN = 0.08
 
 EMBEDDING_SIZE = 512
-RECOGNITION_THRESHOLD = 0.7  # Tuned value for Cosine Distance
+RECOGNITION_THRESHOLD = 0.55  # Tuned value for Cosine Distance
 REGISTRATION_DUPLICATE_THRESHOLD = 0.5
 REGISTRATION_TARGET_SAMPLES = 20  # Tuned value for voting mechanism
 VOTING_K = 5
@@ -104,7 +110,7 @@ FACE_SMOOTHING_FAKE_IMMEDIATE_THRESHOLD = 0.90
 FACE_TRACK_IOU_THRESHOLD = 0.30
 
 # ========== Face Liveness ==========
-LIVENESS_RKNN_PATH = str(MODELS_DIR / "anti_spoof.rknn")
+LIVENESS_RKNN_PATH = os.getenv("LIVENESS_RKNN_PATH", str(MODELS_DIR / "anti_spoof.rknn"))
 LIVENESS_ONNX_PATH = str(MODELS_DIR / "anti_spoof.onnx")
 LIVENESS_THRESHOLD = 0.5
 LIVENESS_CROP_SCALE = float(os.getenv("LIVENESS_CROP_SCALE", "2.7"))

@@ -40,7 +40,8 @@ class FaceController:
             self.face_engine: Any = NativeOnnxFaceEngine(cfg.recognizer)
             self.model_name = self.face_engine.model_name
         else:
-            self.face_engine = FaceRecognitionPipeline(model_name="ghostfacenet")
+            pipeline_model = "ghostfacenet" if cfg.recognizer == "ghostface" else "arcface"
+            self.face_engine = FaceRecognitionPipeline(model_name=pipeline_model)
             self.model_name = getattr(self.face_engine, "model_name", "ghostfacenet")
 
         self.liveness = create_liveness_detector()
@@ -223,6 +224,7 @@ class FaceController:
             embedding=emb,
             n_results=settings.VOTING_K,
             min_votes=settings.VOTING_MIN_VOTES,
+            model_name=self.model_name,
         )
 
         distance = best.distance if best else None
@@ -300,7 +302,7 @@ class FaceController:
             return {**proc, "ok": False}
 
         emb = proc["embedding"]
-        dup = self.store.find_best_match(emb)
+        dup = self.store.find_best_match(emb, model_name=self.model_name)
         if (
             dup is not None
             and dup.distance <= self.cfg.duplicate_max_distance

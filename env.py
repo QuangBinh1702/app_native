@@ -16,23 +16,36 @@ load_dotenv(".env", override=False)
 class NativeAppConfig:
     """Cấu hình runtime cho client native (Chroma + HTTP)."""
 
-    chroma_host: str = os.environ.get("CHROMA_HOST", "127.0.0.1")
-    chroma_port: int = int(os.environ.get("CHROMA_PORT", "8000"))
-    chroma_collection: str = os.environ.get(
-        "CHROMA_COLLECTION", "face_embeddings_native"
-    )
+    def __init__(self) -> None:
+        # Read .env at application start; class-level values silently ignored it.
+        self.chroma_host = os.environ.get("CHROMA_HOST", "127.0.0.1").strip()
+        self.chroma_port = int(os.environ.get("CHROMA_PORT", "8000"))
 
-    checkin_url: str = (os.environ.get("APP_NATIVE_CHECKIN_URL") or "").strip()
-    checkout_url: str = (os.environ.get("APP_NATIVE_CHECKOUT_URL") or "").strip()
-    sync_interval_sec: float = float(
-        os.environ.get("APP_NATIVE_SYNC_INTERVAL_SEC", "10.0")
-    )
+        self.ai_backend = (os.environ.get("APP_NATIVE_AI_BACKEND") or "auto").strip().lower()
+        if self.ai_backend not in {"auto", "onnx", "rknn"}:
+            raise ValueError("APP_NATIVE_AI_BACKEND must be auto, onnx, or rknn")
 
-    ai_backend: str = "auto"
-    recognizer: str = RECOGNIZER_TYPE
+        self.recognizer = (
+            os.environ.get("APP_NATIVE_RECOGNIZER") or RECOGNIZER_TYPE
+        ).strip().lower()
+        if self.recognizer not in {"arcface", "ghostface"}:
+            raise ValueError("APP_NATIVE_RECOGNIZER must be arcface or ghostface")
 
-    match_max_distance: float = RECOGNITION_THRESHOLD
-    duplicate_max_distance: float = REGISTRATION_DUPLICATE_THRESHOLD
+        # ArcFace and GhostFace embeddings are incompatible vector spaces.
+        # The former generic collection is deliberately not the default.
+        default_collection = f"face_embeddings_{self.recognizer}_cosine"
+        self.chroma_collection = (
+            os.environ.get("CHROMA_COLLECTION") or default_collection
+        ).strip()
+        if not self.chroma_collection:
+            raise ValueError("CHROMA_COLLECTION must not be empty")
+
+        self.checkin_url = (os.environ.get("APP_NATIVE_CHECKIN_URL") or "").strip()
+        self.checkout_url = (os.environ.get("APP_NATIVE_CHECKOUT_URL") or "").strip()
+        self.sync_interval_sec = float(os.environ.get("APP_NATIVE_SYNC_INTERVAL_SEC", "10.0"))
+
+        self.match_max_distance = float(RECOGNITION_THRESHOLD)
+        self.duplicate_max_distance = float(REGISTRATION_DUPLICATE_THRESHOLD)
 
     @property
     def chroma_http_base(self) -> str:

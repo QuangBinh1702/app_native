@@ -27,7 +27,7 @@ def _raise_for_chroma(resp: requests.Response, what: str) -> None:
 
 
 class EmbeddingStore:
-    """Chroma v1 HTTP client: cosine-style ranking on L2-normalized embeddings."""
+    """Chroma v1 client for one L2-normalized embedding model in cosine space."""
 
     def __init__(
         self,
@@ -64,6 +64,38 @@ class EmbeddingStore:
         if not cid:
             raise RuntimeError("Chroma create_collection response missing id")
         self._collection_id = str(cid)
+        self._verify_cosine_space(body)
+
+    @staticmethod
+    def _read_hnsw_space(collection: dict[str, Any]) -> str | None:
+        """Read the actual metric for legacy Chroma 0.5 collections.
+
+        Chroma 0.5 stores the functional HNSW setting in metadata. Its
+        ``configuration_json`` can still display its default ``l2`` value even
+        when metadata correctly requested cosine.
+        """
+        metadata = collection.get("metadata") or {}
+        space = metadata.get("hnsw:space")
+        if space:
+            return str(space).lower()
+
+        config = collection.get("configuration_json") or collection.get("configuration") or {}
+        hnsw = config.get("hnsw_configuration") or config.get("hnsw") or {}
+        space = hnsw.get("space")
+        if space:
+            return str(space).lower()
+        return None
+
+    def _verify_cosine_space(self, collection: dict[str, Any]) -> None:
+        space = self._read_hnsw_space(collection)
+        if space == "cosine":
+            return
+        reported = space or "unknown"
+        raise RuntimeError(
+            f"Chroma collection must use cosine distance, but '{reported}' was reported. "
+            "Use a new collection (face_embeddings_arcface_cosine or "
+            "face_embeddings_ghostface_cosine), not an old L2 collection."
+        )
 
     def add_embedding(
         self,
@@ -142,6 +174,7 @@ class EmbeddingStore:
         embedding: np.ndarray,
         n_results: int = 5,
         min_votes: int = 2,
+        model_name: str | None = None,
     ) -> MatchResult | None:
         """Find best match using a voting mechanism among top-N results."""
         emb = np.asarray(embedding, dtype=np.float32).flatten()
@@ -152,14 +185,18 @@ class EmbeddingStore:
             emb = emb / norm
             
         url = f"{self._base}/api/v1/collections/{self._collection_id}/query"
+        payload: dict[str, Any] = {
+            "query_embeddings": [emb.tolist()],
+            "n_results": int(n_results),
+            "include": ["distances", "metadatas"],
+        }
+        if model_name:
+            payload["where"] = {"model_name": str(model_name)}
+
         resp = self._session.post(
             url,
             headers=self._headers,
-            json={
-                "query_embeddings": [emb.tolist()],
-                "n_results": int(n_results),
-                "include": ["distances", "metadatas"],
-            },
+            json=payload,
             timeout=self._timeout,
         )
         _raise_for_chroma(resp, "query")
