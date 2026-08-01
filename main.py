@@ -9,12 +9,16 @@ if sys.platform.startswith("linux"):
     os.environ.setdefault("QT_IM_MODULE", "ibus")
     os.environ.setdefault("XMODIFIERS", "@im=ibus")
 
-from PySide6.QtWidgets import QApplication, QMessageBox
 from attendance_client import AttendanceHttpClient
 from attendance_sync import AttendanceSyncQueue
 from embedding_store import EmbeddingStore
 from env import NativeAppConfig
 from face_controller import FaceController
+
+# Load ONNX Runtime through FaceController before Qt/PySide loads its native
+# DLLs. On Windows, loading PySide first prevents ONNX Runtime from
+# initializing its native extension.
+from PySide6.QtWidgets import QApplication, QMessageBox
 from ui.main_window import MainWindow
 
 

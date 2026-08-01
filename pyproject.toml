@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "PySide6==6.6.3",
+    # PySide6 6.6.3 is built against the NumPy 1.x ABI.
     "numpy>=1.24.0,<2",
     "opencv-python>=4.8.0",
     "opencv-contrib-python>=4.8.0",
@@ -26,7 +27,9 @@ dependencies = [
     "loguru>=0.7.0",
     "tqdm>=4.66.0",
     "requests>=2.31.0",
-    "rknn-toolkit-lite2>=2.3.2",
+    # RKNN Lite only publishes Linux ARM64 wheels for Rockchip NPU devices.
+    # Windows and regular Linux x86_64 use the ONNX backend instead.
+    "rknn-toolkit-lite2>=2.3.2; sys_platform == 'linux' and platform_machine == 'aarch64'",
 ]
 
 [project.scripts]
