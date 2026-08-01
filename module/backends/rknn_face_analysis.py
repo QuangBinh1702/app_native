@@ -39,9 +39,9 @@ class RKNNFaceAnalysis:
 
     def __init__(self, det_model_path=None, rec_model_path=None,
                  det_size=None, det_core_mask=None, rec_core_mask=None):
-        from src.face_detection.detect_scrfd_rknn import SCRFDRKNNDetector
-        from src.face_recognition.recognize_ghostfacenet_rknn import GhostFaceNetRKNNRecognizer
-        from src.face_recognition.recognize_mobilefacenet_rknn import MobileFaceNetRKNNRecognizer
+        from module.face_detection.detect_scrfd_rknn import SCRFDRKNNDetector
+        from module.face_recognition.recognize_ghostfacenet_rknn import GhostFaceNetRKNNRecognizer
+        from module.face_recognition.recognize_mobilefacenet_rknn import MobileFaceNetRKNNRecognizer
 
         use_ghostface = _uses_ghostface_recognizer(rec_model_path, DEFAULT_EMBEDDING_MODEL_NAME)
         recognizer_cls = GhostFaceNetRKNNRecognizer if use_ghostface else MobileFaceNetRKNNRecognizer

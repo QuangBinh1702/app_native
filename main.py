@@ -1,6 +1,14 @@
 """Desktop entry: Chroma + PySide6 UI (project root = thư mục app_native)."""
 
+import os
 import sys
+
+# Qt must select its input-method plugin before QApplication is created.
+# Preserve a user's explicit Fcitx/other input-method configuration.
+if sys.platform.startswith("linux"):
+    os.environ.setdefault("QT_IM_MODULE", "ibus")
+    os.environ.setdefault("XMODIFIERS", "@im=ibus")
+
 from PySide6.QtWidgets import QApplication, QMessageBox
 from attendance_client import AttendanceHttpClient
 from attendance_sync import AttendanceSyncQueue

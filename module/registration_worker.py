@@ -41,8 +41,6 @@ class RegistrationWorker(QObject):
         """
         embeddings: list[np.ndarray] = []
         fail_count = 0
-        # Allow up to 3x failures relative to target count
-        max_fails = self.target_count * 3
 
         self.status_message.emit(
             f"Bắt đầu thu thập {self.target_count} ảnh cho {self.user_name}..."
@@ -82,19 +80,20 @@ class RegistrationWorker(QObject):
                     # Delay to force user movement diversity
                     time.sleep(0.5)
                 else:
-                    # Optional: only emit error if it's not just "no face" to avoid spam
+                    # A failed frame must not discard the valid samples already
+                    # collected.  Camera/lighting/liveness can be temporarily bad,
+                    # so keep retrying until the requested number of samples is met
+                    # (or the user explicitly cancels the registration).
                     msg = res.get("message") or res.get("status") or "Đang chờ..."
-                    # We don't re-emit the instruction here to avoid flashing
                     fail_count += 1
-                    if fail_count % 10 == 0: # Only emit every 10 fails to keep UI stable
-                        self.status_message.emit(f"Đang chờ: {msg} (Hãy {instruction})")
-
-                    if fail_count >= max_fails:
-                        self.finished.emit(
-                            False,
-                            "Quá nhiều lỗi. Hãy đảm bảo đủ ánh sáng và thực hiện đúng hướng dẫn.",
+                    # Report periodically rather than flashing an error for every
+                    # frame.  ``embeddings`` is deliberately retained here.
+                    if fail_count % 10 == 0:
+                        self.status_message.emit(
+                            f"Đã bỏ qua {fail_count} frame chưa đạt; vẫn giữ "
+                            f"{len(embeddings)}/{self.target_count} ảnh hợp lệ. "
+                            f"Tiếp tục: {msg} (Hãy {instruction})"
                         )
-                        return
 
             if not self._is_running:
                 self.finished.emit(False, "Đã hủy đăng ký.")

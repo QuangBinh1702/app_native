@@ -14,3 +14,7 @@ venv/
 data/attendance_sync_queue.sqlite3
 data/attendance_sync_queue.sqlite3-*
 docs
+# SQLite runtime database
+data/hr_robot.db
+data/hr_robot.db-shm
+data/hr_robot.db-wal

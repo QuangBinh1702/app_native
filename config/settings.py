@@ -34,11 +34,11 @@ for d in [MODELS_DIR, DATA_DIR, FACE_DB_DIR, CALIBRATION_DIR]:
 # ========== Camera ==========
 CAMERA_INDEX = int(os.getenv("CAMERA_INDEX", "0"))
 # Output frame size used by the pipeline/UI. Changing this must not change camera FOV.
-CAMERA_WIDTH = int(os.getenv("CAMERA_WIDTH", "640"))
-CAMERA_HEIGHT = int(os.getenv("CAMERA_HEIGHT", "480"))
+CAMERA_WIDTH = int(os.getenv("CAMERA_WIDTH", "1920"))
+CAMERA_HEIGHT = int(os.getenv("CAMERA_HEIGHT", "1280"))
 # Physical capture mode requested from the camera driver. Keep this stable to preserve FOV.
-CAMERA_CAPTURE_WIDTH = int(os.getenv("CAMERA_CAPTURE_WIDTH", "640"))
-CAMERA_CAPTURE_HEIGHT = int(os.getenv("CAMERA_CAPTURE_HEIGHT", "480"))
+CAMERA_CAPTURE_WIDTH = int(os.getenv("CAMERA_CAPTURE_WIDTH", "1920"))
+CAMERA_CAPTURE_HEIGHT = int(os.getenv("CAMERA_CAPTURE_HEIGHT", "1280"))
 CAMERA_FPS = int(os.getenv("CAMERA_FPS", "30"))
 CAMERA_DEVICE = os.getenv("CAMERA_DEVICE", "").strip()  # e.g. /dev/video2
 CAMERA_BACKEND = os.getenv(
@@ -94,7 +94,7 @@ RECOGNITION_MARGIN = 0.08
 EMBEDDING_SIZE = 512
 RECOGNITION_THRESHOLD = 0.55  # Tuned value for Cosine Distance
 REGISTRATION_DUPLICATE_THRESHOLD = 0.5
-REGISTRATION_TARGET_SAMPLES = 20  # Tuned value for voting mechanism
+REGISTRATION_TARGET_SAMPLES = 30  # Tuned value for voting mechanism
 VOTING_K = 5
 VOTING_MIN_VOTES = 3
 

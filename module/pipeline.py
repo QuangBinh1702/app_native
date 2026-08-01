@@ -110,7 +110,7 @@ class FaceRecognitionPipeline:
     def _init_rknn(self):
         """Initialize RKNN NPU backend for RK3588S."""
         try:
-            from module.face_recognition.rknn_face_analysis import RKNNFaceAnalysis
+            from module.backends.rknn_face_analysis import RKNNFaceAnalysis
         except ImportError as e:
             print(f"[!] RKNN backend not available: {e}")
             print("  Falling back to CPU (InsightFace)...")

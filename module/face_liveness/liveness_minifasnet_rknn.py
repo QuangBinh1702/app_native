@@ -17,7 +17,7 @@ from config.settings import (
 from module.face_liveness.liveness_contract import (
     LivenessResult,
     decode_binary_liveness_scores,
-    prepare_rknn_liveness_input,
+    prepare_onnx_liveness_input,
 )
 
 
@@ -79,7 +79,8 @@ class MiniFASNetRKNNLiveness:
         )
 
     def predict(self, face_crop: np.ndarray) -> LivenessResult:
-        input_data = prepare_rknn_liveness_input(face_crop, self.input_size)
+        # anti_spoof.rknn preserves its ONNX input contract: float32 RGB NCHW.
+        input_data = prepare_onnx_liveness_input(face_crop, self.input_size)
         return self.predict_input(input_data)
 
     def predict_input(self, input_data: np.ndarray) -> LivenessResult:
