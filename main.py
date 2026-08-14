@@ -10,7 +10,7 @@ if sys.platform.startswith("linux"):
     os.environ.setdefault("XMODIFIERS", "@im=ibus")
 
 from attendance_client import AttendanceHttpClient
-from attendance_sync import AttendanceSyncQueue
+from attendance_sync import AttendanceSyncQueue, local_now
 from embedding_store import EmbeddingStore
 from env import NativeAppConfig
 from face_controller import FaceController
@@ -20,6 +20,27 @@ from face_controller import FaceController
 # initializing its native extension.
 from PySide6.QtWidgets import QApplication, QMessageBox
 from ui.main_window import MainWindow
+
+
+def _warn_if_timezone_looks_wrong() -> None:
+    """A UTC clock makes every attendance record land hours off."""
+    now = local_now()
+    offset = now.utcoffset()
+    print(f"Local time: {now.isoformat()}")
+    if offset is not None and offset.total_seconds() == 0:
+        print(
+            "CẢNH BÁO: múi giờ đang là UTC+00:00. Giờ điểm danh sẽ lệch so với\n"
+            "         giờ Việt Nam (17:02 sẽ được ghi thành 10:02).\n"
+            "         Sửa: sudo timedatectl set-timezone Asia/Ho_Chi_Minh\n"
+            "         Hoặc đặt APP_NATIVE_TZ_OFFSET_HOURS=7 trong .env",
+            file=sys.stderr,
+        )
+    if now.year < 2024:
+        print(
+            f"CẢNH BÁO: đồng hồ hệ thống sai ({now.year}). RK3588S không có pin RTC;\n"
+            "         chạy `sudo hwclock -w` sau khi máy đã đồng bộ NTP.",
+            file=sys.stderr,
+        )
 
 
 def main() -> int:
@@ -35,6 +56,7 @@ def main() -> int:
     print(
         f"Using Chroma at {cfg.chroma_http_base}, collection '{cfg.chroma_collection}'"
     )
+    _warn_if_timezone_looks_wrong()
     sync_queue = AttendanceSyncQueue()
     attendance = AttendanceHttpClient(
         cfg.checkin_url,

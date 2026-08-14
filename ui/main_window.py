@@ -2,7 +2,6 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor
 
 import cv2
-import numpy as np
 from PySide6.QtCore import QRect, QSize, Qt, QThread, QTimer
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
@@ -55,6 +54,11 @@ class MainWindow(QWidget):
         self.stack = QStackedWidget()
         self.bg_layout.addWidget(self.stack)
 
+        # Offline-sync report scope: "day" or "session" (one meeting/app run).
+        self._sync_scope = "day"
+        self._preview_seq = -1
+        self._preview_label = None
+
         # Initialize Views
         self._init_home_view()
         self._init_register_view()
@@ -65,7 +69,14 @@ class MainWindow(QWidget):
         self._executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="native-ai"
         )
+        # Separate lane: a stalled HTTP check-in must not sit behind an
+        # Identify job (and vice versa) in the single-worker AI executor.
+        self._net_executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="native-net"
+        )
         self._identify_future: Future | None = None
+        self._attendance_future: Future | None = None
+        self._attendance_title = "Attendance"
         self._reg_thread: QThread | None = None
         self._reg_worker: RegistrationWorker | None = None
 
@@ -80,7 +91,9 @@ class MainWindow(QWidget):
 
         self._sync_status_timer = QTimer(self)
         self._sync_status_timer.timeout.connect(self._update_sync_status)
-        self._sync_status_timer.start(1000)
+        # 2 s, not 1 s: this reads SQLite on the GUI thread and the panel only
+        # ever changes on a check-in or a sync tick, neither of which is fast.
+        self._sync_status_timer.start(2000)
         self._update_sync_status()
 
         # Current Camera Target
@@ -270,6 +283,7 @@ class MainWindow(QWidget):
         actions_layout = QVBoxLayout()
         actions_layout.setSpacing(20)
 
+        # 1. Ai vừa được nhận diện — giữ nguyên cho tới lần Identify kế tiếp.
         self.att_status_label = QLabel("Scanning for credentials...")
         self.att_status_label.setObjectName("statusMsg")
         self.att_status_label.setWordWrap(True)
@@ -278,10 +292,70 @@ class MainWindow(QWidget):
         )
         actions_layout.addWidget(self.att_status_label)
 
-        self.sync_status_label = QLabel("Đồng bộ web sẵn sàng. Đang chờ: 0 | Đã đồng bộ: 0")
-        self.sync_status_label.setObjectName("statusMsg")
-        self.sync_status_label.setWordWrap(True)
-        actions_layout.addWidget(self.sync_status_label)
+        # 2. Kết quả của thao tác vừa bấm — tạm thời, tự ẩn khi thành công.
+        self.action_banner = QFrame()
+        self.action_banner.setObjectName("actionBanner")
+        banner_layout = QVBoxLayout(self.action_banner)
+        banner_layout.setContentsMargins(12, 8, 12, 8)
+        banner_layout.setSpacing(1)
+        self.banner_kind = QLabel()
+        self.banner_kind.setObjectName("bannerKind")
+        self.banner_text = QLabel()
+        self.banner_text.setObjectName("bannerText")
+        self.banner_text.setWordWrap(True)
+        banner_layout.addWidget(self.banner_kind)
+        banner_layout.addWidget(self.banner_text)
+        self.action_banner.hide()
+        actions_layout.addWidget(self.action_banner)
+
+        self._banner_timer = QTimer(self)
+        self._banner_timer.setSingleShot(True)
+        self._banner_timer.timeout.connect(self.action_banner.hide)
+
+        # Offline-sync panel. Scoped to one day or one meeting so the operator
+        # sees the outages of the session in front of them, not the lifetime
+        # total accumulated by the device. Kept to three tight lines — this
+        # sits beside the camera and must not push the buttons off-screen.
+        sync_box = QFrame()
+        sync_box.setObjectName("syncPanel")
+        sync_layout = QVBoxLayout(sync_box)
+        sync_layout.setContentsMargins(12, 8, 12, 8)
+        sync_layout.setSpacing(2)
+
+        head_row = QHBoxLayout()
+        head_row.setSpacing(6)
+        self.sync_headline = QLabel("Đang đọc...")
+        self.sync_headline.setObjectName("syncHeadline")
+        head_row.addWidget(self.sync_headline)
+        head_row.addStretch()
+
+        self.btn_scope_day = QPushButton("Ngày")
+        self.btn_scope_session = QPushButton("Phiên")
+        for btn, scope in (
+            (self.btn_scope_day, "day"),
+            (self.btn_scope_session, "session"),
+        ):
+            btn.setCheckable(True)
+            btn.setObjectName("syncScopeBtn")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(
+                lambda checked=False, s=scope: self._set_sync_scope(s)
+            )
+            head_row.addWidget(btn)
+        self.btn_scope_day.setChecked(True)
+        sync_layout.addLayout(head_row)
+
+        self.sync_status_label = QLabel("—")
+        self.sync_status_label.setObjectName("syncStats")
+        sync_layout.addWidget(self.sync_status_label)
+
+        self.sync_detail_label = QLabel("")
+        self.sync_detail_label.setObjectName("syncDetail")
+        self.sync_detail_label.setWordWrap(True)
+        self.sync_detail_label.hide()
+        sync_layout.addWidget(self.sync_detail_label)
+
+        actions_layout.addWidget(sync_box)
 
         actions_layout.addStretch()
 
@@ -441,20 +515,45 @@ class MainWindow(QWidget):
             self.active_camera_label = None
             return
 
-        frame = self.controller.get_preview_bgr()
+        frame, seq = self.controller.get_preview_with_seq()
         if frame is None or self.active_camera_label is None:
             return
 
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        rgb = cv2.flip(rgb, 1)  # Mirror the image
-        rgb = np.ascontiguousarray(rgb)
-        h, w, ch = rgb.shape
-        qimg = QImage(rgb.data, w, h, ch * w, QImage.Format.Format_RGB888)
-        pix = QPixmap.fromImage(qimg).scaled(
-            self.active_camera_label.size(),
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
+        # The camera thread runs at its own pace; repainting a frame the user
+        # is already looking at just burns CPU on the RK3588S.
+        if seq == self._preview_seq and self.active_camera_label is self._preview_label:
+            return
+        self._preview_seq = seq
+        self._preview_label = self.active_camera_label
+
+        # Keep the original Full HD frame in FaceController for Identify, but
+        # downscale only the UI preview before converting it to a QPixmap.
+        # This avoids a costly smooth Qt scale of a 1920x1080 image 30 times/s.
+        label_size = self.active_camera_label.size()
+        target_w = label_size.width()
+        target_h = label_size.height()
+        src_h, src_w = frame.shape[:2]
+        if target_w > 0 and target_h > 0:
+            scale = min(target_w / src_w, target_h / src_h)
+            if scale < 1.0:
+                preview_w = max(1, int(round(src_w * scale)))
+                preview_h = max(1, int(round(src_h * scale)))
+                # INTER_LINEAR, not INTER_AREA: roughly 3x cheaper for a
+                # throwaway preview and the difference is not visible at this
+                # size. INTER_AREA was costing ~15 ms/frame on the board.
+                frame = cv2.resize(
+                    frame,
+                    (preview_w, preview_h),
+                    interpolation=cv2.INTER_LINEAR,
+                )
+
+        # flip() already returns a fresh contiguous buffer, and Qt can read BGR
+        # directly — so the mirror is the only pass over the pixels here. The
+        # old cvtColor + ascontiguousarray pair was two extra full copies.
+        mirrored = cv2.flip(frame, 1)
+        h, w, ch = mirrored.shape
+        qimg = QImage(mirrored.data, w, h, ch * w, QImage.Format.Format_BGR888)
+        pix = QPixmap.fromImage(qimg)
 
         # Identification Overlay removed as per user request (results moved to status label)
         self.active_camera_label.setPixmap(pix)
@@ -465,6 +564,9 @@ class MainWindow(QWidget):
         ):
             return
         self.att_status_label.setText("Identifying...")
+        # Drop the previous action's result — it belongs to the previous person.
+        self._banner_timer.stop()
+        self.action_banner.hide()
         self.btn_identify.setEnabled(False)
         self._identify_future = self._executor.submit(
             self.controller.identify_from_preview
@@ -537,7 +639,10 @@ class MainWindow(QWidget):
 
         if success:
             QMessageBox.information(self, "Registration", message)
-            self.reg_status_label.setText("Success.")
+            # Clear the form and go back home, otherwise the next operator
+            # lands on the previous person's ID and name still filled in.
+            self._reset_register_form()
+            self.stack.setCurrentIndex(0)
         else:
             QMessageBox.warning(self, "Registration", message)
             self.reg_status_label.setText(f"Failed: {message}")
@@ -545,6 +650,14 @@ class MainWindow(QWidget):
         self.register_progress.setValue(0)
         self._reg_thread = None
         self._reg_worker = None
+
+    def _reset_register_form(self) -> None:
+        self.user_id_edit.clear()
+        self.user_name_edit.clear()
+        self.sample_count_spin.setValue(settings.REGISTRATION_TARGET_SAMPLES)
+        self.register_progress.setValue(0)
+        self.reg_status_label.setText("Ready to initialize identity sequence.")
+        self.reg_status_label.setStyleSheet("color: #94a3b8; font-size: 14px;")
 
     def _poll_worker_results(self) -> None:
         if self._identify_future is not None and self._identify_future.done():
@@ -555,6 +668,9 @@ class MainWindow(QWidget):
                 self._handle_identify_result(future.result())
             except Exception as exc:
                 self.att_status_label.setText(f"Error: {exc}")
+
+        if self._attendance_future is not None and self._attendance_future.done():
+            self._finish_attendance(self._attendance_future)
 
     def _handle_identify_result(self, res: dict) -> None:
         if not res.get("ok"):
@@ -600,51 +716,154 @@ class MainWindow(QWidget):
         self.att_status_label.setText(status_html)
 
     def _on_clock_in(self) -> None:
-        r = self.controller.clock_in()
-        self._update_sync_status()
-        if r.get("success"):
-            QMessageBox.information(self, "Clock In", r.get("message", "OK"))
-        else:
-            QMessageBox.warning(self, "Clock In", r.get("message", "Error"))
+        self._submit_attendance("Clock In", self.controller.clock_in)
 
     def _on_clock_out(self) -> None:
-        r = self.controller.clock_out()
+        self._submit_attendance("Clock Out", self.controller.clock_out)
+
+    # Banner palette: left border, label colour, heading.
+    _BANNER_STYLES = {
+        "pending": ("#38bdf8", "#38bdf8", "ĐANG GỬI"),
+        "ok": ("#4ade80", "#4ade80", "THÀNH CÔNG"),
+        "offline": ("#fbbf24", "#fbbf24", "ĐÃ LƯU OFFLINE"),
+        "error": ("#f87171", "#f87171", "KHÔNG THỰC HIỆN ĐƯỢC"),
+    }
+
+    def _show_banner(self, kind: str, text: str, hide_after_ms: int = 0) -> None:
+        border, colour, heading = self._BANNER_STYLES[kind]
+        self.action_banner.setStyleSheet(
+            f"#actionBanner {{ background-color: rgba(15, 23, 42, 0.75);"
+            f" border-left-color: {border}; }}"
+        )
+        self.banner_kind.setText(
+            f"<span style='color:{colour};'>{heading}</span>"
+        )
+        self.banner_text.setText(text)
+        self.action_banner.show()
+        self._banner_timer.stop()
+        if hide_after_ms:
+            self._banner_timer.start(hide_after_ms)
+
+    def _submit_attendance(self, title: str, action) -> None:
+        """Run check-in/check-out off the GUI thread.
+
+        A dead Wi-Fi link can hold the HTTP call for seconds (DNS on Linux is
+        not covered by the requests timeout), and doing that inline froze the
+        whole window — camera preview included — on the RK3588S.
+        """
+        if self._attendance_future is not None:
+            return
+        self.btn_in.setEnabled(False)
+        self.btn_out.setEnabled(False)
+        self._attendance_title = title
+        self._show_banner("pending", f"Đang gửi {title} lên web...")
+        self._attendance_future = self._net_executor.submit(action)
+
+    def _finish_attendance(self, future: Future) -> None:
+        self._attendance_future = None
+        if self.controller.attendance.urls_configured():
+            self.btn_in.setEnabled(True)
+            self.btn_out.setEnabled(True)
+        title = getattr(self, "_attendance_title", "Attendance")
         self._update_sync_status()
-        if r.get("success"):
-            QMessageBox.information(self, "Clock Out", r.get("message", "OK"))
+
+        try:
+            r = future.result()
+        except Exception as exc:
+            self._show_banner("error", f"{title}: lỗi không mong đợi — {exc}")
+            return
+
+        message = str(r.get("message") or "").replace("\n", "<br>")
+        if r.get("offline"):
+            # Offline is a SUCCESS for the operator: the record is saved and
+            # will sync itself. Showing it in alarm red made people think the
+            # check-in had been lost.
+            self._show_banner(
+                "offline",
+                f"{title} đã được ghi nhận và lưu trên máy.<br>"
+                "Hệ thống sẽ tự gửi lên web khi có mạng trở lại.",
+                hide_after_ms=10000,
+            )
+        elif r.get("success"):
+            self._show_banner("ok", f"{title} — {message}", hide_after_ms=8000)
         else:
-            QMessageBox.warning(self, "Clock Out", r.get("message", "Error"))
+            # Errors stay on screen until the next action.
+            self._show_banner("error", f"{title}: {message}")
+
+    def _set_sync_scope(self, scope: str) -> None:
+        self._sync_scope = scope
+        self.btn_scope_day.setChecked(scope == "day")
+        self.btn_scope_session.setChecked(scope == "session")
+        self._update_sync_status()
 
     def _update_sync_status(self) -> None:
         label = getattr(self, "sync_status_label", None)
         if label is None:
             return
 
-        status_fn = getattr(self.controller.attendance, "sync_status", None)
-        if not callable(status_fn):
+        attendance = self.controller.attendance
+        if not attendance.urls_configured():
+            self.sync_headline.setText("<span style='color:#64748b;'>● Chưa bật</span>")
+            label.setText("Thiếu URL check-in/check-out trong .env")
+            return
+
+        report_fn = getattr(attendance, "sync_report", None)
+        if not callable(report_fn):
             label.setText("Chưa đọc được trạng thái đồng bộ web.")
             return
 
-        status = status_fn()
-        waiting = int(status.get("waiting", 0))
-        permanent_failed = int(status.get("permanent_failed", 0))
-        synced = int(status.get("synced", 0))
+        try:
+            report = report_fn(self._sync_scope)
+        except Exception as exc:
+            self.sync_headline.setText("<span style='color:#f87171;'>● Lỗi hàng đợi</span>")
+            label.setText(str(exc)[:120])
+            return
 
-        if not self.controller.attendance.urls_configured():
-            label.setText("Đồng bộ web chưa bật: thiếu URL check-in/check-out.")
-        elif permanent_failed:
-            label.setText(
-                f"Đồng bộ web cần kiểm tra. Đang chờ: {waiting} | "
-                f"Lỗi cần xử lý: {permanent_failed} | Đã đồng bộ: {synced}"
-            )
-        elif waiting:
-            label.setText(
-                f"Đang chờ đồng bộ web: {waiting} | Đã đồng bộ: {synced}"
-            )
+        outages = int(report.get("outages", 0))
+        outages_open = int(report.get("outages_open", 0))
+        offline_events = int(report.get("offline_events", 0))
+        offline_synced = int(report.get("offline_synced", 0))
+        offline_waiting = int(report.get("offline_waiting", 0))
+        offline_failed = int(report.get("offline_permanent_failed", 0))
+        online = bool(report.get("online", True))
+
+        # Amber, not red: losing Wi-Fi does not stop attendance — records are
+        # queued locally. Red here made operators think the system was down.
+        if outages_open:
+            color, text = "#fbbf24", "● MẤT MẠNG — vẫn điểm danh được"
+        elif not online:
+            color, text = "#fbbf24", "● Đang dò lại mạng"
         else:
-            label.setText(
-                f"Đồng bộ web sẵn sàng. Đang chờ: 0 | Đã đồng bộ: {synced}"
+            color, text = "#4ade80", "● Đã kết nối"
+        self.sync_headline.setText(f"<span style='color:{color};'>{text}</span>")
+
+        # One dense line: outages · offline queued/synced/waiting.
+        parts = [f"<span style='color:#e2e8f0;'>{outages}</span> lượt mất mạng"]
+        if offline_events:
+            parts.append(
+                f"offline <span style='color:#e2e8f0;'>{offline_events}</span>"
+                f" (<span style='color:#4ade80;'>{offline_synced}</span> đã đồng bộ"
+                + (
+                    f", <span style='color:#fbbf24;'>{offline_waiting}</span> chờ)"
+                    if offline_waiting
+                    else ")"
+                )
             )
+        if offline_failed:
+            parts.append(f"<span style='color:#f87171;'>{offline_failed}</span> lỗi")
+        label.setText(" · ".join(parts))
+
+        # Which day / which meeting, plus the online tally, live in the tooltip
+        # so the panel itself stays two lines tall.
+        label.setToolTip(
+            f"{report.get('label', '')}\n"
+            f"Gửi thẳng lên web: {int(report.get('online_events', 0))}\n"
+            f"Tổng lượt điểm danh: {int(report.get('total_events', 0))}"
+        )
+
+        detail = report.get("last_offline_error") if outages_open else ""
+        self.sync_detail_label.setText(str(detail or ""))
+        self.sync_detail_label.setVisible(bool(detail))
 
     def closeEvent(self, event) -> None:  # noqa: N802
         if self._reg_thread and self._reg_thread.isRunning():
@@ -658,6 +877,9 @@ class MainWindow(QWidget):
         self._sync_status_timer.stop()
         if self._identify_future is not None and not self._identify_future.done():
             self._identify_future.cancel()
+        if self._attendance_future is not None and not self._attendance_future.done():
+            self._attendance_future.cancel()
         self._executor.shutdown(wait=False, cancel_futures=True)
+        self._net_executor.shutdown(wait=False, cancel_futures=True)
         self.controller.close()
         super().closeEvent(event)

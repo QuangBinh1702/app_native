@@ -154,6 +154,72 @@ QPushButton#secondaryBtn:hover {
     border: 1px solid %(text_dim)s;
 }
 
+/* Attendance result banner — transient feedback for the last action, kept
+   separate from the identity card so neither can overwrite the other. */
+#actionBanner {
+    border-radius: 12px;
+    border-left-width: 4px;
+    border-left-style: solid;
+}
+
+#bannerKind {
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 1px;
+}
+
+#bannerText {
+    color: %(text_main)s;
+    font-size: 13px;
+}
+
+/* Offline-sync panel */
+#syncPanel {
+    background-color: rgba(15, 23, 42, 0.45);
+    border: 1px solid %(glass_border)s;
+    border-radius: 14px;
+}
+
+#syncHeadline {
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 0.5px;
+}
+
+#syncStats {
+    color: %(text_dim)s;
+    font-size: 12px;
+}
+
+#syncDetail {
+    color: #64748b;
+    font-size: 10px;
+}
+
+/* Compact segmented toggle — the standard secondaryBtn padding is far too
+   large for a control this small and swallows the label entirely. */
+QPushButton#syncScopeBtn {
+    background-color: rgba(255, 255, 255, 0.04);
+    border: 1px solid %(glass_border)s;
+    color: %(text_dim)s;
+    border-radius: 8px;
+    padding: 3px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    min-height: 0px;
+}
+
+QPushButton#syncScopeBtn:hover {
+    background-color: rgba(255, 255, 255, 0.09);
+    color: %(text_main)s;
+}
+
+QPushButton#syncScopeBtn:checked {
+    background-color: %(primary_glow)s;
+    border: 1px solid %(primary)s;
+    color: %(primary)s;
+}
+
 /* Progress Bar */
 QProgressBar {
     background-color: rgba(15, 23, 42, 0.5);

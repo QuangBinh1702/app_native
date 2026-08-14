@@ -49,6 +49,7 @@ class FaceController:
 
         self._lock = threading.RLock()
         self._latest_frame: np.ndarray | None = None
+        self._preview_seq = 0
         self._last_jpeg: bytes | None = None
         self._preview_running = False
         self._preview_thread: threading.Thread | None = None
@@ -67,22 +68,33 @@ class FaceController:
 
     def _preview_loop(self) -> None:
         while self._preview_running:
-            self.refresh_preview_frame()
-            time.sleep(0.03)
+            # camera.read() already blocks until the driver has the next frame,
+            # so an unconditional sleep only capped the rate at 1/(read+30ms).
+            # Back off solely when the camera hiccups, to avoid a busy spin.
+            if not self.refresh_preview_frame():
+                time.sleep(0.03)
 
     def refresh_preview_frame(self) -> bool:
         ok, frame = self.camera.read()
         if not ok or frame is None:
             return False
+        # cv2 hands back a freshly allocated array on every read, and the frame
+        # is only ever rebound here — never written in place — so consumers can
+        # share it. Copying a 1920x1080 BGR frame costs ~6 MB of memcpy per
+        # read, which the RK3588S cannot afford 30 times a second.
         with self._lock:
-            self._latest_frame = frame.copy()
+            self._latest_frame = frame
+            self._preview_seq += 1
         return True
 
     def get_preview_bgr(self) -> np.ndarray | None:
         with self._lock:
-            if self._latest_frame is None:
-                return None
-            return self._latest_frame.copy()
+            return self._latest_frame
+
+    def get_preview_with_seq(self) -> tuple[np.ndarray | None, int]:
+        """Frame plus its sequence number, so the UI can skip redraws."""
+        with self._lock:
+            return self._latest_frame, self._preview_seq
 
     def close(self) -> None:
         self._preview_running = False

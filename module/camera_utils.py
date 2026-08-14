@@ -124,7 +124,15 @@ def _try_formats_linux(source, backend, width, height, fps):
     formats = []
     if CAMERA_PIXEL_FORMAT not in ("AUTO", ""):
         formats.append(CAMERA_PIXEL_FORMAT)
-    formats.extend(["YUYV", "MJPG"])
+    # Uncompressed YUYV at 1080p needs ~124 MB/s, which USB 2.0 cannot carry —
+    # a UVC camera silently negotiates down to ~5 fps. Windows' DSHOW/MSMF pick
+    # MJPG on their own, which is why the same camera feels smooth there and
+    # crawls on the board. Prefer MJPG once the frame is HD or larger; keep
+    # YUYV first below that, where it fits the bus and skips a JPEG decode.
+    if width * height >= 1280 * 720:
+        formats.extend(["MJPG", "YUYV"])
+    else:
+        formats.extend(["YUYV", "MJPG"])
     # Loại trùng giữ thứ tự
     seen = set()
     unique = []
