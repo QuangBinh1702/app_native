@@ -135,6 +135,13 @@ HEADCOUNT_PERSIST_INTERVAL = int(os.getenv("HEADCOUNT_PERSIST_INTERVAL", "1"))
 OVERLOAD_ALERT_COOLDOWN = int(os.getenv("OVERLOAD_ALERT_COOLDOWN", "30"))
 # Seconds between repeated overload alerts
 
+# ========== UI ==========
+# Cửa sổ luôn mở ở kích thước lớn nhất của màn hình đang cắm.
+#   maximized  — phóng to hết vùng làm việc, vẫn còn thanh tiêu đề (mặc định)
+#   fullscreen — kín màn hình, không thanh tiêu đề (chế độ kiosk trên RK3588S)
+# F11 đổi qua lại lúc chạy, Esc thoát fullscreen.
+UI_WINDOW_MODE = os.getenv("UI_WINDOW_MODE", "maximized").strip().lower()
+
 # ========== People Counter ==========
 MAX_ROOM_CAPACITY = int(os.getenv("MAX_ROOM_CAPACITY", "20"))
 

@@ -86,6 +86,13 @@ class RegistrationWorker(QObject):
                     # (or the user explicitly cancels the registration).
                     msg = res.get("message") or res.get("status") or "Đang chờ..."
                     fail_count += 1
+                    if res.get("status") == "fake_face":
+                        # Nghi giả mạo là lý do người dùng phải xử lý ngay, nên
+                        # nói thẳng thay vì gộp vào thống kê "frame chưa đạt".
+                        msg = (
+                            "CẢNH BÁO GIẢ MẠO — hãy để người thật đứng "
+                            "trước camera."
+                        )
                     # Report periodically rather than flashing an error for every
                     # frame.  ``embeddings`` is deliberately retained here.
                     if fail_count % 10 == 0:

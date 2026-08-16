@@ -56,6 +56,18 @@ class FaceController:
 
         self._last_identified: dict[str, Any] | None = None
 
+    def clear_identification(self) -> None:
+        """Quên người vừa nhận diện.
+
+        Rời màn hình check-in/check-out là kết thúc lượt của người đó. Nếu
+        không xoá, người kế tiếp mở lại màn hình sẽ thấy sẵn tên người trước
+        và có thể check-in nhầm cho họ.
+        """
+        with self._lock:
+            self.last_identified_result = None
+            self._last_identified = None
+            self._last_jpeg = None
+
     def start_preview(self) -> None:
         with self._lock:
             if self._preview_running:
@@ -190,11 +202,20 @@ class FaceController:
             "fake_score": float(liv.fake_score),
         }
         if not liv.is_real:
+            # "Không đạt liveness" là ngôn ngữ kỹ thuật, người dùng đứng trước
+            # máy không hiểu phải làm gì. Nói thẳng là nghi ngờ giả mạo và chỉ
+            # ra cách xử lý.
             return {
                 "ok": False,
                 "status": "fake_face",
-                "message": "Khuôn mặt không đạt kiểm tra liveness",
+                "message": (
+                    "CẢNH BÁO GIẢ MẠO: nghi ảnh chụp hoặc màn hình điện thoại. "
+                    "Hãy để người thật đứng trước camera."
+                ),
+                "is_real": False,
                 "liveness": liveness,
+                "liveness_score": float(liv.real_score) * 100.0,
+                "fake_percent": float(liv.fake_score) * 100.0,
             }
         emb = face.get("embedding")
         if not self._valid_embedding(emb):

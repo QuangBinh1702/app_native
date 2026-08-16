@@ -3,7 +3,14 @@ from concurrent.futures import Future, ThreadPoolExecutor
 
 import cv2
 from PySide6.QtCore import QRect, QSize, Qt, QThread, QTimer
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPixmap
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QGuiApplication,
+    QImage,
+    QPainter,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -27,16 +34,20 @@ from PySide6.QtWidgets import (
 import config.settings as settings
 from face_controller import FaceController
 from module.registration_worker import RegistrationWorker
-from ui.robot_theme import ROBOT_STYLE, get_robot_icon
+from ui.robot_theme import ROBOT_STYLE, get_robot_icon, get_robot_pixmap
 
 
 class MainWindow(QWidget):
+    # Thứ tự các trang trong QStackedWidget.
+    _HOME_VIEW_INDEX = 0
+    _REGISTER_VIEW_INDEX = 1
+    _ATTENDANCE_VIEW_INDEX = 2
+
     def __init__(self, controller: FaceController):
         super().__init__()
         self.controller = controller
         self.setWindowTitle("HR Robot - Innovation Space")
-        self.resize(1200, 800)
-        self.setMinimumSize(1000, 700)
+        self._apply_screen_sizing()
 
         # Set Global Theme
         self.setStyleSheet(ROBOT_STYLE)
@@ -64,6 +75,10 @@ class MainWindow(QWidget):
         self._init_register_view()
         self._init_attendance_view()
         self._init_manage_members_view()
+
+        # Mỗi lần rời hoặc mở lại màn hình check-in/check-out là một lượt mới:
+        # kết quả Identify của người trước phải biến mất.
+        self.stack.currentChanged.connect(self._on_view_changed)
 
         # Shared Logic State
         self._executor = ThreadPoolExecutor(
@@ -98,6 +113,67 @@ class MainWindow(QWidget):
 
         # Current Camera Target
         self.active_camera_label = None
+
+    # ---------------------------------------------------------------- window
+    # Kích thước "vừa vặn nhất" phụ thuộc màn hình đang cắm: màn RK3588S ngoài
+    # hiện trường không giống màn hình máy phát triển, nên mọi con số ở đây đều
+    # lấy từ QScreen chứ không hard-code.
+    def _current_screen(self):
+        return self.screen() or QGuiApplication.primaryScreen()
+
+    def _apply_screen_sizing(self) -> None:
+        screen = self._current_screen()
+        if screen is None:
+            self.resize(1200, 800)
+            return
+
+        available = screen.availableGeometry()
+        # Minimum 1000x700 có thể lớn hơn cả màn hình nhỏ/xoay dọc, khiến cửa sổ
+        # bị đẩy tràn ra ngoài. Kẹp lại theo màn hình thật.
+        self.setMinimumSize(
+            QSize(
+                min(1000, max(640, available.width())),
+                min(700, max(480, available.height())),
+            )
+        )
+        # Kích thước khi người dùng bấm thu nhỏ (bỏ maximize/fullscreen): giữ
+        # đúng 1200x800 như trước đây, chỉ thu lại nếu màn hình bé hơn. Việc mở
+        # app to hết màn hình do showMaximized()/showFullScreen() lo.
+        restore = QSize(
+            min(1200, available.width()), min(800, available.height())
+        )
+        self.resize(restore)
+        self.move(
+            available.left() + (available.width() - restore.width()) // 2,
+            available.top() + (available.height() - restore.height()) // 2,
+        )
+
+    def show_scaled_to_screen(self) -> None:
+        """Mở app ở kích thước lớn nhất của màn hình đang dùng.
+
+        UI_WINDOW_MODE=fullscreen cho chế độ kiosk (không thanh tiêu đề);
+        mặc định là maximized. F11 đổi qua lại, Esc thoát fullscreen.
+        """
+        self._apply_screen_sizing()
+        if getattr(settings, "UI_WINDOW_MODE", "maximized") == "fullscreen":
+            self.showFullScreen()
+        else:
+            self.showMaximized()
+
+    def keyPressEvent(self, event) -> None:
+        key = event.key()
+        if key == Qt.Key.Key_F11:
+            if self.isFullScreen():
+                self.showMaximized()
+            else:
+                self.showFullScreen()
+            event.accept()
+            return
+        if key == Qt.Key.Key_Escape and self.isFullScreen():
+            self.showMaximized()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def _init_home_view(self):
         view = QWidget()
@@ -284,13 +360,35 @@ class MainWindow(QWidget):
         actions_layout.setSpacing(20)
 
         # 1. Ai vừa được nhận diện — giữ nguyên cho tới lần Identify kế tiếp.
+        status_row = QHBoxLayout()
+        status_row.setSpacing(16)
+        status_row.setContentsMargins(0, 0, 0, 0)
+
+        # Icon cảnh báo, chỉ hiện khi nghi ngờ giả mạo. Đặt trong một "badge"
+        # nền đỏ nhạt và canh giữa theo chiều dọc của khối chữ — icon trần,
+        # nét mảnh đứng cạnh dòng tiêu đề 24px trông lạc lõng.
+        self.att_status_icon = QLabel()
+        self.att_status_icon.setPixmap(get_robot_pixmap("alert", 30))
+        self.att_status_icon.setFixedSize(56, 56)
+        self.att_status_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.att_status_icon.setStyleSheet(
+            "background-color: rgba(239, 68, 68, 0.14);"
+            " border: 1px solid rgba(239, 68, 68, 0.35);"
+            " border-radius: 18px;"
+        )
+        self.att_status_icon.hide()
+        status_row.addWidget(
+            self.att_status_icon, alignment=Qt.AlignmentFlag.AlignVCenter
+        )
+
         self.att_status_label = QLabel("Scanning for credentials...")
         self.att_status_label.setObjectName("statusMsg")
         self.att_status_label.setWordWrap(True)
         self.att_status_label.setAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
         )
-        actions_layout.addWidget(self.att_status_label)
+        status_row.addWidget(self.att_status_label, stretch=1)
+        actions_layout.addLayout(status_row)
 
         # 2. Kết quả của thao tác vừa bấm — tạm thời, tự ẩn khi thành công.
         self.action_banner = QFrame()
@@ -504,6 +602,21 @@ class MainWindow(QWidget):
             self._reg_worker.stop()
         self.stack.setCurrentIndex(0)
 
+    def _on_view_changed(self, index: int) -> None:
+        self._reset_attendance_state()
+
+    def _reset_attendance_state(self) -> None:
+        """Xoá kết quả Identify để màn hình trở về trạng thái 'chưa có ai'.
+
+        Cả khi thoát ra lẫn khi mở lại: người kế tiếp không được thấy — và
+        càng không được check-in bằng — danh tính của người trước.
+        """
+        self.controller.clear_identification()
+        self.att_status_icon.hide()
+        self.att_status_label.setText("Scanning for credentials...")
+        self._banner_timer.stop()
+        self.action_banner.hide()
+
     def _update_preview(self) -> None:
         # Determine which camera label is currently visible
         idx = self.stack.currentIndex()
@@ -563,6 +676,7 @@ class MainWindow(QWidget):
             self._reg_thread and self._reg_thread.isRunning()
         ):
             return
+        self.att_status_icon.hide()
         self.att_status_label.setText("Identifying...")
         # Drop the previous action's result — it belongs to the previous person.
         self._banner_timer.stop()
@@ -664,16 +778,26 @@ class MainWindow(QWidget):
             future = self._identify_future
             self._identify_future = None
             self.btn_identify.setEnabled(True)
-            try:
-                self._handle_identify_result(future.result())
-            except Exception as exc:
-                self.att_status_label.setText(f"Error: {exc}")
+            if self.stack.currentIndex() != self._ATTENDANCE_VIEW_INDEX:
+                # Người dùng đã rời màn hình trước khi Identify chạy xong; kết
+                # quả này thuộc về lượt đã kết thúc nên bỏ đi, không được vẽ
+                # đè lên trạng thái "chưa có ai" vừa reset.
+                self._reset_attendance_state()
+            else:
+                try:
+                    self._handle_identify_result(future.result())
+                except Exception as exc:
+                    self.att_status_label.setText(f"Error: {exc}")
 
         if self._attendance_future is not None and self._attendance_future.done():
             self._finish_attendance(self._attendance_future)
 
     def _handle_identify_result(self, res: dict) -> None:
         if not res.get("ok"):
+            if res.get("status") == "fake_face":
+                self._show_spoof_warning(float(res.get("fake_percent", 0.0)))
+                return
+            self.att_status_icon.hide()
             self.att_status_label.setText(
                 f"<div style='color: #94a3b8; font-size: 18px;'>{res.get('message', 'Error')}</div>"
             )
@@ -699,6 +823,9 @@ class MainWindow(QWidget):
         if not is_real:
             color = "#ef4444"
             prefix = "CẢNH BÁO GIẢ MẠO"
+            self.att_status_icon.show()
+        else:
+            self.att_status_icon.hide()
 
         status_html = f"""
             <div style="line-height: 150%;">
@@ -714,6 +841,33 @@ class MainWindow(QWidget):
             </div>
         """
         self.att_status_label.setText(status_html)
+
+    def _show_spoof_warning(self, fake_percent: float = 0.0) -> None:
+        """Báo rõ 'nghi ngờ giả mạo' thay vì thuật ngữ liveness.
+
+        Giữ thật ngắn: người đứng trước máy chỉ cần biết bị từ chối vì nghi
+        ảnh/màn hình và phải làm gì. Banner phía dưới cố tình không lặp lại nội
+        dung này — hai khối chữ giống nhau chồng lên nhau đọc rất mệt.
+        """
+        self.att_status_icon.show()
+        score = (
+            f"<span style='color: #94a3b8; font-weight: 600;'>"
+            f" &nbsp;·&nbsp; {fake_percent:.0f}%</span>"
+            if fake_percent > 0.0
+            else ""
+        )
+        self.att_status_label.setText(
+            f"""
+            <div style="line-height: 132%;">
+                <div style="color: #ef4444; font-size: 11px; font-weight: 800; letter-spacing: 1.5px;">CẢNH BÁO GIẢ MẠO{score}</div>
+                <div style="color: #f87171; font-size: 24px; font-weight: 800; margin-top: 6px;">Khuôn mặt không hợp lệ</div>
+                <div style="color: #94a3b8; font-size: 14px; margin-top: 8px;">
+                    Nghi ảnh chụp hoặc màn hình điện thoại.<br>
+                    Hãy để người thật đứng trước camera.
+                </div>
+            </div>
+            """
+        )
 
     def _on_clock_in(self) -> None:
         self._submit_attendance("Clock In", self.controller.clock_in)

@@ -59,7 +59,9 @@ def build_face_decision(
     if not liveness_result.is_real:
         result["decision"] = DECISION_FAKE
         result["status"] = "FAKE"
-        result["display_label"] = f"Ảnh giả {_pct(liveness_result.fake_score)}%"
+        result["display_label"] = (
+            f"GIẢ MẠO {_pct(liveness_result.fake_score)}%"
+        )
         if debug_enabled:
             log_face_decision(result)
         return result

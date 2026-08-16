@@ -78,7 +78,8 @@ def main() -> int:
 
     app = QApplication(sys.argv)
     win = MainWindow(controller)
-    win.show()
+    # Mở ở kích thước lớn nhất của màn hình đang cắm, không phải 1200x800 cố định.
+    win.show_scaled_to_screen()
     return app.exec()
 
 

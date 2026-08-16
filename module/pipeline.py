@@ -628,7 +628,7 @@ def draw_results(
     if ambiguous:
         summary += f" | Xac minh {ambiguous}"
     if fake:
-        summary += f" | Fake {fake}"
+        summary += f" | CANH BAO GIA MAO: {fake}"
     text_items.append(
         (
             fit_text_vn(summary, w - 20, small_font),
@@ -648,8 +648,10 @@ def draw_results(
         label = r.get("display_label")
 
         if decision == "FAKE":
-            color = (52, 158, 224)
-            label = label or f"Ảnh giả {float(r.get('liveness_score', 0.0)) * 100:.0f}%"
+            # Đỏ đậm, dành riêng cho giả mạo — "người lạ" dùng màu khác để hai
+            # trạng thái không bị nhìn nhầm thành một.
+            color = (48, 48, 235)
+            label = label or f"GIẢ MẠO {float(r.get('fake_score', 0.0)) * 100:.0f}%"
         elif decision == "KNOWN":
             color = (70, 190, 120)
             label = label or f"{name} {conf * 100:.0f}%"
@@ -657,7 +659,7 @@ def draw_results(
             color = (48, 194, 231)
             label = label or f"Cần xác minh {conf * 100:.0f}%"
         else:
-            color = (76, 92, 224)
+            color = (176, 152, 120)
             label = label or "Người lạ"
 
         draw_corner_box(vis, (x1, y1, x2, y2), color, max(2, int(round(3 * scale))))

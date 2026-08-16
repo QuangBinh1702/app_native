@@ -11,22 +11,32 @@ ICONS_SVG = {
     "arrow_left": """<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#e1e2ec" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>""",
     "trash": """<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffb4ab" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>""",
     "refresh": """<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#e1e2ec" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>""",
+    # Tam giác cảnh báo cho màn hình nghi ngờ giả mạo. Vẽ bằng SVG chứ không
+    # dùng emoji: RK3588S thường không có font emoji nên ⚠️ sẽ ra ô vuông.
+    "alert": """<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>""",
 }
 
-def get_robot_icon(name: str, size: int = 24) -> QIcon:
+def get_robot_pixmap(name: str, size: int = 24) -> QPixmap:
     if name not in ICONS_SVG:
-        return QIcon()
-    
+        return QPixmap()
+
     svg_data = ICONS_SVG[name].encode('utf-8')
     renderer = QSvgRenderer(svg_data)
-    
+
     pixmap = QPixmap(QSize(size, size))
     pixmap.fill(Qt.GlobalColor.transparent)
-    
+
     painter = QPainter(pixmap)
     renderer.render(painter)
     painter.end()
-    
+
+    return pixmap
+
+
+def get_robot_icon(name: str, size: int = 24) -> QIcon:
+    pixmap = get_robot_pixmap(name, size)
+    if pixmap.isNull():
+        return QIcon()
     return QIcon(pixmap)
 
 """Robot/Innovation Space design tokens and QSS for PySide6."""

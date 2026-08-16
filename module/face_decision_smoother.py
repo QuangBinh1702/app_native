@@ -109,7 +109,7 @@ class FaceDecisionSmoother:
 
     def _smooth_fake(self, current: dict, history: list[dict]) -> dict:
         if float(current.get("fake_score", 0.0)) >= self.fake_immediate_threshold:
-            current["display_label"] = f"Ảnh giả {int(round(float(current.get('fake_score', 0.0)) * 100))}%"
+            current["display_label"] = f"GIẢ MẠO {int(round(float(current.get('fake_score', 0.0)) * 100))}%"
             return current
         recent = history[-self.fake_window:]
         fake_hits = sum(1 for item in recent if item.get("decision") == "FAKE")
