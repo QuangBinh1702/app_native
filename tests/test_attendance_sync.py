@@ -245,8 +245,99 @@ class AttendanceSyncTests(QueueTestCase):
             self.assertEqual(summary["failed"], 1)
             updated = queue.get_event(event.event_id)
             self.assertEqual(updated.status, "failed")
-            self.assertEqual(updated.retry_count, 1)
+            # Mất mạng không tiêu quota retry: nếu tính, một lần rớt Wi-Fi kéo
+            # dài sẽ đẩy bản ghi vượt max_retries và nó không bao giờ được gửi.
+            self.assertEqual(updated.retry_count, 0)
             self.assertIn("still offline", updated.last_error)
+            self.assertEqual(
+                [e.event_id for e in queue.list_retryable()], [event.event_id]
+            )
+
+
+class RetentionAndRequeueTests(QueueTestCase):
+    """Ảnh không được ở lại DB sau khi gửi, và bản ghi lỗi phải gửi lại được."""
+
+    def enqueue(self, queue, user_id=1, name="A", image=b"jpeg-bytes"):
+        return queue.enqueue(
+            event_type="check_in",
+            user_id=user_id,
+            user_name=name,
+            image_jpeg=image,
+        )
+
+    def test_mark_synced_drops_the_image_blob(self):
+        queue = self.open_queue()
+        event = self.enqueue(queue)
+        self.assertEqual(queue.get_event(event.event_id).image_jpeg, b"jpeg-bytes")
+
+        queue.mark_synced(event.event_id)
+
+        self.assertIsNone(queue.get_event(event.event_id).image_jpeg)
+
+    def test_online_checkin_history_stores_no_image(self):
+        queue = self.open_queue()
+        event = queue.record_synced(
+            event_type="check_in", user_id=3, user_name="B", image_jpeg=b"big-photo"
+        )
+        self.assertIsNone(queue.get_event(event.event_id).image_jpeg)
+
+    def test_prune_keeps_unsent_events_however_old(self):
+        old_day = (local_now() - timedelta(days=400)).isoformat()
+        queue = self.open_queue(now_fn=lambda: old_day)
+        waiting = self.enqueue(queue, user_id=1)
+        synced = self.enqueue(queue, user_id=2)
+        queue.mark_synced(synced.event_id)
+
+        removed = queue.prune(max_age_days=30)
+
+        self.assertEqual(removed["events"], 1)
+        self.assertIsNone(queue.get_event(synced.event_id))
+        self.assertIsNotNone(queue.get_event(waiting.event_id))
+
+    def test_requeue_revives_a_rejected_event(self):
+        queue = self.open_queue()
+        event = self.enqueue(queue)
+        queue.mark_permanent_failed(event.event_id, "web từ chối")
+        self.assertEqual(queue.list_retryable(), [])
+
+        self.assertEqual(queue.requeue([event.event_id]), 1)
+
+        revived = queue.get_event(event.event_id)
+        self.assertEqual(revived.status, "pending")
+        self.assertEqual(revived.retry_count, 0)
+        self.assertEqual([e.event_id for e in queue.list_retryable()], [event.event_id])
+
+    def test_problem_list_covers_every_unsent_status(self):
+        queue = self.open_queue()
+        pending = self.enqueue(queue, user_id=1)
+        failed = self.enqueue(queue, user_id=2)
+        rejected = self.enqueue(queue, user_id=3)
+        done = self.enqueue(queue, user_id=4)
+        queue.mark_failed(failed.event_id, "mất mạng", count_retry=False)
+        queue.mark_permanent_failed(rejected.event_id, "400")
+        queue.mark_synced(done.event_id)
+
+        ids = {e.event_id for e in queue.list_problem_events()}
+
+        self.assertEqual(ids, {pending.event_id, failed.event_id, rejected.event_id})
+
+    def test_events_stranded_by_the_old_retry_counter_are_revived(self):
+        path = self.tmp / "stranded.sqlite3"
+        queue = self.open_queue(path)
+        event = self.enqueue(queue)
+        conn = queue._connect()
+        conn.execute(
+            "UPDATE attendance_sync_events SET status = 'failed', retry_count = 100"
+        )
+        conn.commit()
+        self.assertEqual(queue.list_retryable(), [])
+        queue.close()
+
+        # Mở lại như một lần khởi động app mới.
+        reopened = self.open_queue(path)
+        self.assertEqual(
+            [e.event_id for e in reopened.list_retryable()], [event.event_id]
+        )
 
 
 class ScopedReportTests(QueueTestCase):
@@ -619,7 +710,10 @@ class DuplicateWindowTests(QueueTestCase):
         self.enqueue_check_in(queue, "2026-08-13T16:58:41+07:00", outage_id)
         self.enqueue_check_in(queue, "2026-08-13T17:23:36+07:00", outage_id)
 
-        outage = queue.list_outages(day="2026-08-13")[0]
+        # Outage được đóng dấu bằng giờ máy lúc chạy test, không phải giờ trong
+        # các timestamp giả bên trên — lọc theo ngày cố định thì test chỉ đúng
+        # vào đúng ngày 13/08/2026.
+        outage = queue.list_outages()[0]
         self.assertEqual(outage["queued_events"], 2)
         self.assertEqual(len(self.pending_check_ins(queue)), 2)
 

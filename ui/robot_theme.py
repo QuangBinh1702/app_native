@@ -201,12 +201,30 @@ QPushButton#secondaryBtn:hover {
     font-size: 12px;
 }
 
-#syncDetail {
-    color: #64748b;
-    font-size: 10px;
+/* Bảng hai tab của hộp thoại đồng bộ. */
+QTabWidget::pane {
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    border-radius: 12px;
+    top: -1px;
 }
 
-/* Compact segmented toggle — the standard secondaryBtn padding is far too
+QTabBar::tab {
+    background: rgba(148, 163, 184, 0.10);
+    color: %(text_dim)s;
+    padding: 8px 18px;
+    margin-right: 6px;
+    border-top-left-radius: 10px;
+    border-top-right-radius: 10px;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+QTabBar::tab:selected {
+    background: rgba(34, 211, 238, 0.18);
+    color: %(text_main)s;
+}
+
+/* Compact button — the standard secondaryBtn padding is far too
    large for a control this small and swallows the label entirely. */
 QPushButton#syncScopeBtn {
     background-color: rgba(255, 255, 255, 0.04);

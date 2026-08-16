@@ -1,5 +1,7 @@
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import datetime
+from typing import Any
 
 import cv2
 from PySide6.QtCore import QRect, QSize, Qt, QThread, QTimer
@@ -12,6 +14,7 @@ from PySide6.QtGui import (
     QPixmap,
 )
 from PySide6.QtWidgets import (
+    QDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -25,6 +28,7 @@ from PySide6.QtWidgets import (
     QSpacerItem,
     QSpinBox,
     QStackedWidget,
+    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -65,8 +69,6 @@ class MainWindow(QWidget):
         self.stack = QStackedWidget()
         self.bg_layout.addWidget(self.stack)
 
-        # Offline-sync report scope: "day" or "session" (one meeting/app run).
-        self._sync_scope = "day"
         self._preview_seq = -1
         self._preview_label = None
 
@@ -92,6 +94,8 @@ class MainWindow(QWidget):
         self._identify_future: Future | None = None
         self._attendance_future: Future | None = None
         self._attendance_title = "Attendance"
+        # Thao tác check-in/out đang chờ nhận diện xong: (nhãn, hàm gọi).
+        self._pending_attendance: tuple[str, Any] | None = None
         self._reg_thread: QThread | None = None
         self._reg_worker: RegistrationWorker | None = None
 
@@ -410,10 +414,9 @@ class MainWindow(QWidget):
         self._banner_timer.setSingleShot(True)
         self._banner_timer.timeout.connect(self.action_banner.hide)
 
-        # Offline-sync panel. Scoped to one day or one meeting so the operator
-        # sees the outages of the session in front of them, not the lifetime
-        # total accumulated by the device. Kept to three tight lines — this
-        # sits beside the camera and must not push the buttons off-screen.
+        # Offline-sync panel. Luôn theo ngày hôm nay — gộp mọi lần chạy app
+        # trong ngày — chứ không phải tổng tích luỹ cả đời máy. Giữ đúng hai
+        # dòng: panel này nằm cạnh camera, cao thêm là đẩy nút xuống dưới màn.
         sync_box = QFrame()
         sync_box.setObjectName("syncPanel")
         sync_layout = QVBoxLayout(sync_box)
@@ -427,51 +430,42 @@ class MainWindow(QWidget):
         head_row.addWidget(self.sync_headline)
         head_row.addStretch()
 
-        self.btn_scope_day = QPushButton("Ngày")
-        self.btn_scope_session = QPushButton("Phiên")
-        for btn, scope in (
-            (self.btn_scope_day, "day"),
-            (self.btn_scope_session, "session"),
-        ):
-            btn.setCheckable(True)
-            btn.setObjectName("syncScopeBtn")
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.clicked.connect(
-                lambda checked=False, s=scope: self._set_sync_scope(s)
-            )
-            head_row.addWidget(btn)
-        self.btn_scope_day.setChecked(True)
+        # Ngày của các con số bên dưới. Trước đây nó là nút gạt Ngày/Phiên; bỏ
+        # nút rồi thì vẫn phải nói rõ đang thống kê ngày nào, không thì người
+        # đọc không biết "3 lượt mất mạng" là của hôm nay hay của cả đời máy.
+        self.sync_day_label = QLabel("")
+        self.sync_day_label.setObjectName("syncStats")
+        head_row.addWidget(self.sync_day_label)
+
+        # "N lỗi" trên bảng không cho biết ai bị mất điểm danh; nút này mở danh
+        # sách cụ thể kèm nút gửi lại.
+        self.btn_sync_detail = QPushButton("Chi tiết")
+        self.btn_sync_detail.setObjectName("syncScopeBtn")
+        self.btn_sync_detail.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_sync_detail.clicked.connect(self._show_sync_detail)
+        head_row.addWidget(self.btn_sync_detail)
+
         sync_layout.addLayout(head_row)
 
         self.sync_status_label = QLabel("—")
         self.sync_status_label.setObjectName("syncStats")
         sync_layout.addWidget(self.sync_status_label)
 
-        self.sync_detail_label = QLabel("")
-        self.sync_detail_label.setObjectName("syncDetail")
-        self.sync_detail_label.setWordWrap(True)
-        self.sync_detail_label.hide()
-        sync_layout.addWidget(self.sync_detail_label)
-
         actions_layout.addWidget(sync_box)
 
         actions_layout.addStretch()
 
-        self.btn_identify = QPushButton("IDENTIFY")
-        self.btn_identify.setObjectName("primaryBtn")
-        self.btn_identify.setFixedHeight(60)
-        self.btn_identify.clicked.connect(self._on_identify)
-        actions_layout.addWidget(self.btn_identify)
-
+        # Không còn nút IDENTIFY riêng: nhận diện đã nằm trong chính hai nút
+        # này, nên chúng là hành động chính của màn hình.
         self.btn_in = QPushButton("CLOCK IN")
-        self.btn_in.setObjectName("secondaryBtn")
-        self.btn_in.setFixedHeight(50)
+        self.btn_in.setObjectName("primaryBtn")
+        self.btn_in.setFixedHeight(60)
         self.btn_in.clicked.connect(self._on_clock_in)
         actions_layout.addWidget(self.btn_in)
 
         self.btn_out = QPushButton("CLOCK OUT")
         self.btn_out.setObjectName("secondaryBtn")
-        self.btn_out.setFixedHeight(50)
+        self.btn_out.setFixedHeight(60)
         self.btn_out.clicked.connect(self._on_clock_out)
         actions_layout.addWidget(self.btn_out)
 
@@ -611,11 +605,17 @@ class MainWindow(QWidget):
         Cả khi thoát ra lẫn khi mở lại: người kế tiếp không được thấy — và
         càng không được check-in bằng — danh tính của người trước.
         """
+        self._pending_attendance = None
         self.controller.clear_identification()
         self.att_status_icon.hide()
         self.att_status_label.setText("Scanning for credentials...")
         self._banner_timer.stop()
         self.action_banner.hide()
+        # Rời trang giữa lúc đang nhận diện thì hai nút bị khoá dở; mở lại,
+        # trừ khi vẫn còn một lượt gửi web đang chạy.
+        if self._attendance_future is None and self.controller.attendance.urls_configured():
+            self.btn_in.setEnabled(True)
+            self.btn_out.setEnabled(True)
 
     def _update_preview(self) -> None:
         # Determine which camera label is currently visible
@@ -670,21 +670,6 @@ class MainWindow(QWidget):
 
         # Identification Overlay removed as per user request (results moved to status label)
         self.active_camera_label.setPixmap(pix)
-
-    def _on_identify(self) -> None:
-        if self._identify_future is not None or (
-            self._reg_thread and self._reg_thread.isRunning()
-        ):
-            return
-        self.att_status_icon.hide()
-        self.att_status_label.setText("Identifying...")
-        # Drop the previous action's result — it belongs to the previous person.
-        self._banner_timer.stop()
-        self.action_banner.hide()
-        self.btn_identify.setEnabled(False)
-        self._identify_future = self._executor.submit(
-            self.controller.identify_from_preview
-        )
 
     def _on_register_toggle(self) -> None:
         if self._reg_thread and self._reg_thread.isRunning():
@@ -777,7 +762,6 @@ class MainWindow(QWidget):
         if self._identify_future is not None and self._identify_future.done():
             future = self._identify_future
             self._identify_future = None
-            self.btn_identify.setEnabled(True)
             if self.stack.currentIndex() != self._ATTENDANCE_VIEW_INDEX:
                 # Người dùng đã rời màn hình trước khi Identify chạy xong; kết
                 # quả này thuộc về lượt đã kết thúc nên bỏ đi, không được vẽ
@@ -785,9 +769,14 @@ class MainWindow(QWidget):
                 self._reset_attendance_state()
             else:
                 try:
-                    self._handle_identify_result(future.result())
+                    result = future.result()
                 except Exception as exc:
+                    self._pending_attendance = None
                     self.att_status_label.setText(f"Error: {exc}")
+                    self._abort_attendance(f"Nhận diện lỗi: {exc}")
+                else:
+                    self._handle_identify_result(result)
+                    self._continue_attendance_after_identify(result)
 
         if self._attendance_future is not None and self._attendance_future.done():
             self._finish_attendance(self._attendance_future)
@@ -870,10 +859,66 @@ class MainWindow(QWidget):
         )
 
     def _on_clock_in(self) -> None:
-        self._submit_attendance("Clock In", self.controller.clock_in)
+        self._identify_then_submit("Check-in", self.controller.clock_in)
 
     def _on_clock_out(self) -> None:
-        self._submit_attendance("Clock Out", self.controller.clock_out)
+        self._identify_then_submit("Check-out", self.controller.clock_out)
+
+    def _identify_then_submit(self, title: str, action) -> None:
+        """Một chạm: nhận diện xong là gửi luôn check-in/check-out.
+
+        Nhận diện chạy trên luồng AI, còn HTTP chạy trên luồng mạng riêng —
+        nối hai bước bằng ``_pending_attendance`` thay vì gọi lồng nhau, để một
+        đường truyền chết không giữ luôn luồng chạy model.
+        """
+        if self._identify_future is not None or self._attendance_future is not None:
+            return
+        if self._reg_thread and self._reg_thread.isRunning():
+            return
+
+        self._pending_attendance = (title, action)
+        self.btn_in.setEnabled(False)
+        self.btn_out.setEnabled(False)
+        self.att_status_icon.hide()
+        self.att_status_label.setText("Đang nhận diện...")
+        self._show_banner("pending", f"{title}: đang nhận diện khuôn mặt...")
+        self._identify_future = self._executor.submit(
+            self.controller.identify_from_preview
+        )
+
+    def _continue_attendance_after_identify(self, res: dict) -> None:
+        """Quyết định có gửi tiếp check-in/out sau khi đã có kết quả nhận diện."""
+        pending = self._pending_attendance
+        if pending is None:
+            return
+        title, action = pending
+        self._pending_attendance = None
+
+        if not res.get("ok"):
+            if res.get("status") == "fake_face":
+                reason = "nghi ngờ giả mạo khuôn mặt."
+            else:
+                reason = str(res.get("message") or "không nhận diện được.")
+            self._abort_attendance(f"{title}: chưa gửi được — {reason}")
+            return
+        if not res.get("matched"):
+            self._abort_attendance(
+                f"{title}: người này chưa có trong hệ thống, hãy đăng ký trước."
+            )
+            return
+        if not res.get("is_real", False):
+            self._abort_attendance(
+                f"{title}: chưa gửi được — nghi ngờ giả mạo khuôn mặt."
+            )
+            return
+
+        self._submit_attendance(title, action)
+
+    def _abort_attendance(self, message: str) -> None:
+        self._show_banner("error", message)
+        if self.controller.attendance.urls_configured():
+            self.btn_in.setEnabled(True)
+            self.btn_out.setEnabled(True)
 
     # Banner palette: left border, label colour, heading.
     _BANNER_STYLES = {
@@ -939,16 +984,260 @@ class MainWindow(QWidget):
                 hide_after_ms=10000,
             )
         elif r.get("success"):
-            self._show_banner("ok", f"{title} — {message}", hide_after_ms=8000)
+            # Không thêm tiền tố hành động: tiêu đề banner đã là "THÀNH CÔNG"
+            # và câu trả lời của web đã nói rõ đây là check-in hay check-out,
+            # nên "Check-out — Checkout thành công" chỉ là nói hai lần.
+            self._show_banner("ok", message, hide_after_ms=8000)
         else:
             # Errors stay on screen until the next action.
             self._show_banner("error", f"{title}: {message}")
 
-    def _set_sync_scope(self, scope: str) -> None:
-        self._sync_scope = scope
-        self.btn_scope_day.setChecked(scope == "day")
-        self.btn_scope_session.setChecked(scope == "session")
-        self._update_sync_status()
+    _SYNC_STATUS_TEXT = {
+        "pending": ("#fbbf24", "Đang chờ gửi"),
+        "failed": ("#fbbf24", "Chờ gửi lại (mất mạng)"),
+        "permanent_failed": ("#f87171", "Web từ chối — cần gửi lại"),
+    }
+
+    @staticmethod
+    def _make_event_table(headers: list[str]) -> QTableWidget:
+        table = QTableWidget()
+        table.setColumnCount(len(headers))
+        table.setHorizontalHeaderLabels(headers)
+        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        table.verticalHeader().setVisible(False)
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        return table
+
+    def _show_sync_detail(self) -> None:
+        """Hai tab: lượt chưa lên được web, và lượt đã gửi thành công hôm nay."""
+        attendance = self.controller.attendance
+        pending_fn = getattr(attendance, "pending_events", None)
+        synced_fn = getattr(attendance, "synced_events", None)
+        if not callable(pending_fn):
+            QMessageBox.information(
+                self, "Đồng bộ", "Bản này chưa hỗ trợ xem chi tiết hàng đợi."
+            )
+            return
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Đồng bộ điểm danh")
+        dialog.setStyleSheet(ROBOT_STYLE)
+        dialog.resize(820, 480)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(12)
+
+        tabs = QTabWidget()
+        layout.addWidget(tabs)
+
+        # --- Tab 1: chưa gửi được ---------------------------------------
+        pending_tab = QWidget()
+        pending_layout = QVBoxLayout(pending_tab)
+        pending_layout.setContentsMargins(0, 12, 0, 0)
+        pending_layout.setSpacing(10)
+        pending_summary = QLabel()
+        pending_summary.setObjectName("syncStats")
+        pending_summary.setWordWrap(True)
+        pending_layout.addWidget(pending_summary)
+        pending_table = self._make_event_table(
+            ["Thời điểm", "Người", "Loại", "Trạng thái", ""]
+        )
+        # Máy chạy trên màn cảm ứng: một nút ngay trên dòng nhanh hơn nhiều so
+        # với chọn dòng rồi bấm nút ở dưới. Cột nút phải đặt bề rộng cố định —
+        # ResizeToContents đo theo ô trống nên nút bị cắt mất chữ.
+        pending_table.verticalHeader().setDefaultSectionSize(46)
+        pending_table.horizontalHeader().setSectionResizeMode(
+            4, QHeaderView.ResizeMode.Fixed
+        )
+        pending_table.setColumnWidth(4, 120)
+        pending_layout.addWidget(pending_table)
+        btn_retry = QPushButton("Gửi lại tất cả")
+        btn_retry.setObjectName("primaryBtn")
+        retry_row = QHBoxLayout()
+        retry_row.addWidget(btn_retry)
+        retry_row.addStretch()
+        pending_layout.addLayout(retry_row)
+        tabs.addTab(pending_tab, "Chưa gửi")
+
+        # --- Tab 2: đã gửi thành công -----------------------------------
+        sent_tab = QWidget()
+        sent_layout = QVBoxLayout(sent_tab)
+        sent_layout.setContentsMargins(0, 12, 0, 0)
+        sent_layout.setSpacing(10)
+        sent_summary = QLabel()
+        sent_summary.setObjectName("syncStats")
+        sent_summary.setWordWrap(True)
+        sent_layout.addWidget(sent_summary)
+        sent_table = self._make_event_table(
+            ["Thời điểm", "Người", "Loại", "Gửi lúc"]
+        )
+        sent_layout.addWidget(sent_table)
+        tabs.addTab(sent_tab, "Đã gửi thành công")
+
+        btn_close = QPushButton("Đóng")
+        btn_close.setObjectName("secondaryBtn")
+        btn_close.clicked.connect(dialog.accept)
+        close_row = QHBoxLayout()
+        close_row.addStretch()
+        close_row.addWidget(btn_close)
+        layout.addLayout(close_row)
+
+        def fill(table: QTableWidget, rows: list[list[str]], colours: list[str]) -> None:
+            table.setRowCount(len(rows))
+            for r, cells in enumerate(rows):
+                for c, text in enumerate(cells):
+                    item = QTableWidgetItem(text)
+                    if c == 3 and colours[r]:
+                        item.setForeground(QColor(colours[r]))
+                    table.setItem(r, c, item)
+
+        def reload_pending() -> None:
+            try:
+                events = pending_fn()
+            except Exception as exc:
+                pending_summary.setText(f"Không đọc được hàng đợi: {exc}")
+                pending_table.setRowCount(0)
+                btn_retry.setEnabled(False)
+                return
+
+            rows, colours, retryable = [], [], 0
+            for event in events:
+                colour, status_text = self._SYNC_STATUS_TEXT.get(
+                    event.status, ("#94a3b8", event.status)
+                )
+                if event.status in ("failed", "permanent_failed"):
+                    retryable += 1
+                rows.append(
+                    [
+                        self._format_event_time(event.occurred_at),
+                        f"{event.user_name} (ID {event.user_id})",
+                        "Vào" if event.event_type == "check_in" else "Ra",
+                        status_text,
+                        "",
+                    ]
+                )
+                colours.append(colour)
+            fill(pending_table, rows, colours)
+
+            for row, event in enumerate(events):
+                if event.status not in ("failed", "permanent_failed"):
+                    # Bản ghi 'pending' đã nằm sẵn trong hàng đợi, bấm gửi lại
+                    # không đổi gì — để trống thay vì cho một nút vô nghĩa.
+                    pending_table.setCellWidget(row, 4, None)
+                    continue
+                cell_btn = QPushButton("Gửi lại")
+                cell_btn.setObjectName("syncScopeBtn")
+                cell_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                cell_btn.setMinimumHeight(30)
+                cell_btn.setMinimumWidth(100)
+                cell_btn.clicked.connect(
+                    lambda checked=False, e=event: retry_one(e)
+                )
+                holder = QWidget()
+                holder_layout = QHBoxLayout(holder)
+                holder_layout.setContentsMargins(0, 0, 0, 0)
+                holder_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                holder_layout.addWidget(cell_btn)
+                pending_table.setCellWidget(row, 4, holder)
+            tabs.setTabText(0, f"Chưa gửi ({len(events)})" if events else "Chưa gửi")
+
+            if events:
+                pending_summary.setText(
+                    f"<span style='color:#e2e8f0;'>{len(events)}</span> lượt điểm danh "
+                    "chưa lên web. Máy vẫn tự gửi lại khi có mạng; nút bên dưới "
+                    "chỉ cần dùng cho các bản ghi bị web từ chối."
+                )
+            else:
+                pending_summary.setText(
+                    "<span style='color:#4ade80;'>Không còn bản ghi nào chờ gửi.</span>"
+                )
+            btn_retry.setEnabled(retryable > 0)
+
+        def reload_sent() -> None:
+            if not callable(synced_fn):
+                sent_summary.setText("Bản này chưa đọc được lịch sử đã gửi.")
+                return
+            try:
+                events = synced_fn()
+            except Exception as exc:
+                sent_summary.setText(f"Không đọc được lịch sử: {exc}")
+                sent_table.setRowCount(0)
+                return
+
+            rows = [
+                [
+                    self._format_event_time(event.occurred_at),
+                    f"{event.user_name} (ID {event.user_id})",
+                    "Vào" if event.event_type == "check_in" else "Ra",
+                    self._format_event_time(event.synced_at),
+                ]
+                for event in events
+            ]
+            fill(sent_table, rows, ["" for _ in rows])
+            sent_summary.setText(
+                f"<span style='color:#4ade80;'>{len(events)}</span> lượt đã lên web "
+                "hôm nay."
+                if events
+                else "Hôm nay chưa có lượt nào lên web."
+            )
+
+        def retry_one(event) -> None:
+            """Gửi lại đúng một bản ghi, không đụng tới những bản ghi khác."""
+            try:
+                changed = attendance.requeue_events([event.event_id])
+            except Exception as exc:
+                QMessageBox.warning(self, "Đồng bộ", f"Không gửi lại được: {exc}")
+                return
+            reload_pending()
+            self._update_sync_status()
+            if changed:
+                self._show_banner(
+                    "pending",
+                    f"Đang gửi lại điểm danh của {event.user_name}...",
+                    hide_after_ms=6000,
+                )
+            else:
+                QMessageBox.information(
+                    self, "Đồng bộ", "Bản ghi này đã ở trong hàng đợi rồi."
+                )
+
+        def retry_all() -> None:
+            try:
+                changed = attendance.requeue_events(None)
+            except Exception as exc:
+                QMessageBox.warning(self, "Đồng bộ", f"Không gửi lại được: {exc}")
+                return
+            reload_pending()
+            self._update_sync_status()
+            QMessageBox.information(
+                self,
+                "Đồng bộ",
+                f"Đã đưa {changed} bản ghi trở lại hàng đợi."
+                if changed
+                else "Không có bản ghi nào cần gửi lại.",
+            )
+
+        btn_retry.clicked.connect(retry_all)
+        # Đổi tab là đọc lại: hàng đợi chạy nền nên danh sách cũ hết hạn nhanh.
+        tabs.currentChanged.connect(
+            lambda index: reload_sent() if index == 1 else reload_pending()
+        )
+        reload_pending()
+        reload_sent()
+        dialog.exec()
+
+    @staticmethod
+    def _format_event_time(iso_ts: str | None) -> str:
+        if not iso_ts:
+            return "—"
+        try:
+            return datetime.fromisoformat(str(iso_ts)).strftime("%H:%M:%S %d/%m")
+        except ValueError:
+            # Bản ghi từ bản cũ có thể mang định dạng khác; hiện thô còn hơn ẩn.
+            return str(iso_ts)[:19]
 
     def _update_sync_status(self) -> None:
         label = getattr(self, "sync_status_label", None)
@@ -958,6 +1247,7 @@ class MainWindow(QWidget):
         attendance = self.controller.attendance
         if not attendance.urls_configured():
             self.sync_headline.setText("<span style='color:#64748b;'>● Chưa bật</span>")
+            self.sync_day_label.setText("")
             label.setText("Thiếu URL check-in/check-out trong .env")
             return
 
@@ -967,7 +1257,7 @@ class MainWindow(QWidget):
             return
 
         try:
-            report = report_fn(self._sync_scope)
+            report = report_fn("day")
         except Exception as exc:
             self.sync_headline.setText("<span style='color:#f87171;'>● Lỗi hàng đợi</span>")
             label.setText(str(exc)[:120])
@@ -990,6 +1280,7 @@ class MainWindow(QWidget):
         else:
             color, text = "#4ade80", "● Đã kết nối"
         self.sync_headline.setText(f"<span style='color:{color};'>{text}</span>")
+        self.sync_day_label.setText(str(report.get("label", "")))
 
         # One dense line: outages · offline queued/synced/waiting.
         parts = [f"<span style='color:#e2e8f0;'>{outages}</span> lượt mất mạng"]
@@ -1015,9 +1306,9 @@ class MainWindow(QWidget):
             f"Tổng lượt điểm danh: {int(report.get('total_events', 0))}"
         )
 
-        detail = report.get("last_offline_error") if outages_open else ""
-        self.sync_detail_label.setText(str(detail or ""))
-        self.sync_detail_label.setVisible(bool(detail))
+        # Nguyên văn lỗi mạng không còn hiện trên giao diện — người vận hành
+        # không đọc được "gaierror: getaddrinfo failed" mà chỉ thấy rối. Lỗi
+        # vẫn được lưu trong SQLite (cột last_error) để tra khi cần.
 
     def closeEvent(self, event) -> None:  # noqa: N802
         if self._reg_thread and self._reg_thread.isRunning():

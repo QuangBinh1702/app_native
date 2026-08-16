@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -28,6 +29,14 @@ DUPLICATE_WINDOW_SEC = 15.0
 # report by this so an operator sees only the outages of the meeting they are
 # running, not the lifetime total of the device.
 APP_SESSION_ID = uuid.uuid4().hex[:12]
+
+# Chỉ đếm những lần server thực sự từ chối; mất mạng không tiêu quota này.
+MAX_SYNC_RETRIES = 100
+
+# Ảnh JPEG chỉ cần cho tới khi gửi xong, còn bản ghi giữ lại để tra cứu. Không
+# dọn thì mỗi lượt điểm danh để lại ~150KB trong SQLite mãi mãi, đủ lấp đầy
+# eMMC của RK3588S sau vài tháng.
+SYNC_RETENTION_DAYS = float(os.environ.get("APP_NATIVE_SYNC_RETENTION_DAYS", "30"))
 
 
 def configured_timezone() -> timezone | None:
@@ -317,6 +326,22 @@ class AttendanceSyncQueue:
             WHERE occurred_day IS NULL OR occurred_day = ''
             """
         )
+        # Cứu các bản ghi bị bản cũ tính retry cho từng tick mất mạng: chúng đã
+        # vượt trần nên hàng đợi không bao giờ lấy ra nữa, dù chưa từng được
+        # server trả lời. Sau khi sửa cách đếm, đưa chúng về hàng đợi.
+        stranded = conn.execute(
+            """
+            UPDATE attendance_sync_events
+            SET retry_count = 0
+            WHERE status IN ('pending', 'failed') AND retry_count >= ?
+            """,
+            (MAX_SYNC_RETRIES,),
+        ).rowcount
+        if stranded:
+            print(
+                f"[AttendanceSync] Đưa lại {stranded} bản ghi điểm danh bị kẹt "
+                "vào hàng đợi gửi web."
+            )
 
     def _register_session(self, label: str | None) -> None:
         now = self.now_fn()
@@ -496,6 +521,10 @@ class AttendanceSyncQueue:
         if event_type not in {"check_in", "check_out"}:
             raise ValueError(f"Unsupported attendance event type: {event_type}")
 
+        # Sự kiện này đã gửi lên web thành công rồi, ảnh không còn dùng vào việc
+        # gì nữa; giữ tham số để chữ ký hàm không đổi với các caller cũ.
+        _ = image_jpeg
+
         now = self.now_fn()
         local_event_id = event_id or str(uuid.uuid4())
         stamp = occurred_at or now
@@ -507,7 +536,7 @@ class AttendanceSyncQueue:
                     image_jpeg, status, retry_count, last_attempt_at, synced_at,
                     created_at, session_id, outage_id, occurred_day, queued_offline
                 )
-                VALUES (?, ?, ?, ?, ?, ?, 'synced', 0, ?, ?, ?, ?, NULL, ?, 0)
+                VALUES (?, ?, ?, ?, ?, NULL, 'synced', 0, ?, ?, ?, ?, NULL, ?, 0)
                 """,
                 (
                     local_event_id,
@@ -515,7 +544,6 @@ class AttendanceSyncQueue:
                     int(user_id),
                     str(user_name or ""),
                     stamp,
-                    image_jpeg,
                     now,
                     now,
                     now,
@@ -530,7 +558,9 @@ class AttendanceSyncQueue:
             ).fetchone()
             return self._row_to_event(row)
 
-    def list_retryable(self, *, limit: int = 25, max_retries: int = 100) -> list[AttendanceSyncEvent]:
+    def list_retryable(
+        self, *, limit: int = 25, max_retries: int = MAX_SYNC_RETRIES
+    ) -> list[AttendanceSyncEvent]:
         with self._lock, self._session() as conn:
             rows = conn.execute(
                 """
@@ -564,27 +594,39 @@ class AttendanceSyncQueue:
     def mark_synced(self, event_id: str) -> None:
         now = self.now_fn()
         with self._lock, self._session() as conn:
+            # ``image_jpeg = NULL``: ảnh chỉ tồn tại để gửi kèm lần đầu, gửi
+            # xong là rác — mà là rác nặng ~150KB mỗi lượt trên eMMC.
             conn.execute(
                 """
                 UPDATE attendance_sync_events
                 SET status = 'synced',
                     synced_at = ?,
                     last_attempt_at = ?,
-                    last_error = NULL
+                    last_error = NULL,
+                    image_jpeg = NULL
                 WHERE event_id = ?
                 """,
                 (now, now, event_id),
             )
             conn.commit()
 
-    def mark_failed(self, event_id: str, error: str) -> None:
+    def mark_failed(self, event_id: str, error: str, *, count_retry: bool = True) -> None:
+        """Ghi nhận một lần gửi hỏng.
+
+        ``count_retry=False`` dùng cho lỗi mất mạng: bản ghi vẫn ở trạng thái
+        chờ nhưng không tiêu quota retry. Trước đây mỗi tick offline đều +1,
+        nên mất mạng khoảng 17 phút là bản ghi cũ nhất vượt ``max_retries``,
+        bị ``list_retryable`` loại ra vĩnh viễn trong khi giao diện vẫn đếm nó
+        là "đang chờ" — điểm danh mất mà không ai biết.
+        """
         now = self.now_fn()
+        retry_sql = "retry_count = retry_count + 1," if count_retry else ""
         with self._lock, self._session() as conn:
             conn.execute(
-                """
+                f"""
                 UPDATE attendance_sync_events
                 SET status = 'failed',
-                    retry_count = retry_count + 1,
+                    {retry_sql}
                     last_attempt_at = ?,
                     last_error = ?
                 WHERE event_id = ?
@@ -632,6 +674,125 @@ class AttendanceSyncQueue:
             out[str(row["status"])] = int(row["count"])
         out["waiting"] = out["pending"] + out["failed"]
         return out
+
+    # ------------------------------------------------------------------
+    # Problem list / manual retry
+    # ------------------------------------------------------------------
+    def list_problem_events(self, *, limit: int = 200) -> list[AttendanceSyncEvent]:
+        """Bản ghi chưa lên được web: đang chờ, lỗi, hoặc bị bỏ cuộc."""
+        with self._lock, self._session() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM attendance_sync_events
+                WHERE status IN ('pending', 'failed', 'permanent_failed')
+                ORDER BY occurred_at DESC, id DESC
+                LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
+            return [self._row_to_event(row) for row in rows]
+
+    def list_synced_events(
+        self, *, day: str | None = None, limit: int = 200
+    ) -> list[AttendanceSyncEvent]:
+        """Bản ghi đã lên web thành công trong một ngày (mặc định: hôm nay)."""
+        target = day or today_str()
+        with self._lock, self._session() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM attendance_sync_events
+                WHERE status = 'synced' AND occurred_day = ?
+                ORDER BY occurred_at DESC, id DESC
+                LIMIT ?
+                """,
+                (target, int(limit)),
+            ).fetchall()
+            return [self._row_to_event(row) for row in rows]
+
+    def requeue(self, event_ids: list[str] | None = None) -> int:
+        """Đưa bản ghi lỗi trở lại hàng đợi.
+
+        ``event_ids=None`` nghĩa là toàn bộ bản ghi đang hỏng. Đặt lại
+        ``retry_count`` để một bản ghi từng bị server từ chối được thử lại sau
+        khi người vận hành đã sửa nguyên nhân (sai giờ máy, chưa mở phiên họp).
+        """
+        now = self.now_fn()
+        with self._lock, self._session() as conn:
+            if event_ids is None:
+                changed = conn.execute(
+                    """
+                    UPDATE attendance_sync_events
+                    SET status = 'pending', retry_count = 0, last_attempt_at = ?
+                    WHERE status IN ('failed', 'permanent_failed')
+                    """,
+                    (now,),
+                ).rowcount
+            else:
+                ids = [str(x) for x in event_ids]
+                if not ids:
+                    return 0
+                placeholders = ",".join("?" for _ in ids)
+                changed = conn.execute(
+                    f"""
+                    UPDATE attendance_sync_events
+                    SET status = 'pending', retry_count = 0, last_attempt_at = ?
+                    WHERE event_id IN ({placeholders})
+                      AND status IN ('failed', 'permanent_failed')
+                    """,
+                    (now, *ids),
+                ).rowcount
+            conn.commit()
+        return int(changed or 0)
+
+    # ------------------------------------------------------------------
+    # Retention
+    # ------------------------------------------------------------------
+    def prune(self, *, max_age_days: float = SYNC_RETENTION_DAYS) -> dict[str, int]:
+        """Thu hồi dung lượng: xoá ảnh đã gửi và bản ghi cũ đã đồng bộ.
+
+        Chỉ đụng tới bản ghi ``synced`` và sự cố mạng đã đóng — thứ đang chờ
+        gửi hoặc đang lỗi thì giữ nguyên, dù cũ đến đâu, vì đó là điểm danh
+        chưa tới được web.
+        """
+        removed = {"images_cleared": 0, "events": 0, "outages": 0, "sessions": 0}
+        with self._lock, self._session() as conn:
+            removed["images_cleared"] = conn.execute(
+                """
+                UPDATE attendance_sync_events
+                SET image_jpeg = NULL
+                WHERE status = 'synced' AND image_jpeg IS NOT NULL
+                """
+            ).rowcount or 0
+
+            if max_age_days > 0:
+                cutoff = (
+                    local_now() - timedelta(days=float(max_age_days))
+                ).date().isoformat()
+                removed["events"] = conn.execute(
+                    """
+                    DELETE FROM attendance_sync_events
+                    WHERE status = 'synced'
+                      AND occurred_day IS NOT NULL
+                      AND occurred_day < ?
+                    """,
+                    (cutoff,),
+                ).rowcount or 0
+                removed["outages"] = conn.execute(
+                    """
+                    DELETE FROM attendance_outages
+                    WHERE ended_at IS NOT NULL AND started_day < ?
+                    """,
+                    (cutoff,),
+                ).rowcount or 0
+                removed["sessions"] = conn.execute(
+                    """
+                    DELETE FROM attendance_sessions
+                    WHERE started_day < ? AND session_id != ?
+                    """,
+                    (cutoff, self.session_id),
+                ).rowcount or 0
+            conn.commit()
+        return removed
 
     # ------------------------------------------------------------------
     # Scoped reports (per day / per session)
@@ -782,13 +943,15 @@ class AttendanceSyncWorker:
         queue: AttendanceSyncQueue,
         interval_sec: float = 10.0,
         batch_size: int = 25,
-        max_retries: int = 100,
+        max_retries: int = MAX_SYNC_RETRIES,
+        prune_interval_sec: float = 6 * 3600.0,
     ):
         self.client = client
         self.queue = queue
         self.interval_sec = float(interval_sec)
         self.batch_size = int(batch_size)
         self.max_retries = int(max_retries)
+        self.prune_interval_sec = float(prune_interval_sec)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -821,7 +984,14 @@ class AttendanceSyncWorker:
                 self.queue.mark_synced(event.event_id)
                 result["synced"] += 1
             elif is_transient_failure(response):
-                self.queue.mark_failed(event.event_id, response.get("message", "Sync failed"))
+                # Mất mạng không phải lỗi của bản ghi, nên không tiêu quota
+                # retry — nếu không, một lần rớt Wi-Fi đủ lâu sẽ khiến bản ghi
+                # bị loại khỏi hàng đợi vĩnh viễn.
+                self.queue.mark_failed(
+                    event.event_id,
+                    response.get("message", "Sync failed"),
+                    count_retry=False,
+                )
                 result["failed"] += 1
                 # Still offline — retrying the remaining events would only
                 # stall the worker on the same dead link for another N seconds.
@@ -836,6 +1006,9 @@ class AttendanceSyncWorker:
 
     def _run(self) -> None:
         debug = os.getenv("APP_NATIVE_SYNC_DEBUG", "").lower() in {"1", "true", "yes"}
+        # Dọn ngay lần đầu (thu hồi ảnh của các bản ghi đã gửi từ bản cũ), sau
+        # đó mỗi 6 tiếng — đủ cho một máy chạy liên tục nhiều tuần không tắt.
+        last_prune = 0.0
         while not self._stop.is_set():
             try:
                 summary = self.sync_once()
@@ -843,4 +1016,15 @@ class AttendanceSyncWorker:
                     print(f"[AttendanceSync] {summary}")
             except Exception as exc:
                 print(f"[AttendanceSync] Worker error: {exc}")
+
+            now = time.monotonic()
+            if now - last_prune >= self.prune_interval_sec:
+                last_prune = now
+                try:
+                    removed = self.queue.prune()
+                    if debug and any(removed.values()):
+                        print(f"[AttendanceSync] prune {removed}")
+                except Exception as exc:
+                    print(f"[AttendanceSync] Prune error: {exc}")
+
             self._stop.wait(self.interval_sec)

@@ -179,6 +179,24 @@ class AttendanceHttpClient:
         report["last_offline_error"] = self._last_offline_error
         return report
 
+    def pending_events(self, limit: int = 200) -> list[AttendanceSyncEvent]:
+        """Những lượt điểm danh chưa lên được web, mới nhất trước."""
+        if not self.sync_queue:
+            return []
+        return self.sync_queue.list_problem_events(limit=limit)
+
+    def synced_events(self, limit: int = 200) -> list[AttendanceSyncEvent]:
+        """Những lượt điểm danh hôm nay đã lên web thành công."""
+        if not self.sync_queue:
+            return []
+        return self.sync_queue.list_synced_events(limit=limit)
+
+    def requeue_events(self, event_ids: list[str] | None = None) -> int:
+        """Đưa bản ghi lỗi về hàng đợi; worker nền sẽ gửi ở lượt kế tiếp."""
+        if not self.sync_queue:
+            return 0
+        return self.sync_queue.requeue(event_ids)
+
     def is_online(self) -> bool:
         with self._net_lock:
             return self._online
