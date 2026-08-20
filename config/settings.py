@@ -142,6 +142,10 @@ OVERLOAD_ALERT_COOLDOWN = int(os.getenv("OVERLOAD_ALERT_COOLDOWN", "30"))
 # F11 đổi qua lại lúc chạy, Esc thoát fullscreen.
 UI_WINDOW_MODE = os.getenv("UI_WINDOW_MODE", "maximized").strip().lower()
 
+# Hoạt ảnh của toast (trượt vào, quầng sáng, thanh đếm ngược). Đặt false nếu
+# board quá tải: toast vẫn hiện đầy đủ, chỉ bỏ phần chuyển động.
+UI_TOAST_ANIMATIONS = os.getenv("UI_TOAST_ANIMATIONS", "true").strip().lower() != "false"
+
 # ========== People Counter ==========
 MAX_ROOM_CAPACITY = int(os.getenv("MAX_ROOM_CAPACITY", "20"))
 

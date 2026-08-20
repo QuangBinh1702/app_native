@@ -21,7 +21,6 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QProgressBar,
     QPushButton,
     QSizePolicy,
@@ -39,6 +38,7 @@ import config.settings as settings
 from face_controller import FaceController
 from module.registration_worker import RegistrationWorker
 from ui.robot_theme import ROBOT_STYLE, get_robot_icon, get_robot_pixmap
+from ui.toast import ToastManager
 
 
 class MainWindow(QWidget):
@@ -71,6 +71,10 @@ class MainWindow(QWidget):
 
         self._preview_seq = -1
         self._preview_label = None
+
+        # Toast nổi lên trên mọi trang: thông báo phải thấy được dù đang ở màn
+        # hình nào, và không được đẩy layout của trang đang mở.
+        self.toasts = ToastManager(self)
 
         # Initialize Views
         self._init_home_view()
@@ -117,6 +121,135 @@ class MainWindow(QWidget):
 
         # Current Camera Target
         self.active_camera_label = None
+
+    # ------------------------------------------------------------ thông báo
+    # icon, màu nhấn — dùng chung cho hộp thoại và banner để mọi thông báo
+    # trong app trông như cùng một hệ.
+    _NOTIFY_KINDS = {
+        "ok": ("check", "#4ade80"),
+        "error": ("error", "#f87171"),
+        "warn": ("alert", "#fbbf24"),
+        "info": ("info", "#38bdf8"),
+    }
+
+    @staticmethod
+    def _tint(hex_color: str, alpha: float) -> str:
+        colour = QColor(hex_color)
+        return f"rgba({colour.red()}, {colour.green()}, {colour.blue()}, {alpha})"
+
+    def _icon_badge(self, icon_name: str, colour: str, size: int = 56) -> QLabel:
+        """Icon đặt trong khung bo tròn nền cùng tông — mô-típ dùng lại nhiều chỗ."""
+        badge = QLabel()
+        badge.setPixmap(get_robot_pixmap(icon_name, int(size * 0.54), colour))
+        badge.setFixedSize(size, size)
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        badge.setStyleSheet(
+            f"background-color: {self._tint(colour, 0.14)};"
+            f" border: 1px solid {self._tint(colour, 0.35)};"
+            f" border-radius: {size // 3}px;"
+        )
+        return badge
+
+    def _build_notify_dialog(
+        self, kind: str, title: str, message: str
+    ) -> tuple[QDialog, QHBoxLayout]:
+        icon_name, colour = self._NOTIFY_KINDS.get(kind, self._NOTIFY_KINDS["info"])
+        dialog = QDialog(self)
+        dialog.setWindowTitle(title)
+        dialog.setStyleSheet(ROBOT_STYLE)
+        dialog.setMinimumWidth(460)
+
+        shell = QVBoxLayout(dialog)
+        shell.setContentsMargins(0, 0, 0, 0)
+        card = QFrame()
+        card.setObjectName("notifyCard")
+        shell.addWidget(card)
+
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(26, 24, 26, 20)
+        layout.setSpacing(20)
+
+        row = QHBoxLayout()
+        row.setSpacing(18)
+        row.addWidget(self._icon_badge(icon_name, colour), 0, Qt.AlignmentFlag.AlignTop)
+
+        text_col = QVBoxLayout()
+        text_col.setSpacing(6)
+        heading = QLabel(title)
+        heading.setObjectName("notifyTitle")
+        heading.setStyleSheet(f"color: {colour};")
+        body = QLabel(message)
+        body.setObjectName("notifyText")
+        body.setWordWrap(True)
+        text_col.addWidget(heading)
+        text_col.addWidget(body)
+        row.addLayout(text_col, 1)
+        layout.addLayout(row)
+
+        button_row = QHBoxLayout()
+        button_row.addStretch()
+        layout.addLayout(button_row)
+        return dialog, button_row
+
+    def _toast(
+        self,
+        kind: str,
+        text: str,
+        *,
+        title: str | None = None,
+        caption: str | None = None,
+        timeout_ms: int | None = None,
+        image_jpeg: bytes | None = None,
+        key: str | None = "attendance",
+    ):
+        """Thông báo nổi. Cùng ``key`` thì thay tại chỗ thay vì xếp chồng.
+
+        Một lượt điểm danh đi qua "đang nhận diện" → "đang gửi" → "thành công";
+        ba thẻ riêng cho ba bước ấy chỉ làm màn hình đầy lên. Dùng chung một
+        key, thẻ tự đổi nội dung ngay tại chỗ.
+        """
+        return self.toasts.show(
+            kind,
+            text,
+            title=title,
+            caption=caption,
+            timeout_ms=timeout_ms,
+            image_jpeg=image_jpeg,
+            key=key,
+        )
+
+    def _notify(self, kind: str, title: str, message: str) -> None:
+        """Thông báo không chặn — thay cho QMessageBox.information/warning.
+
+        Máy chạy ở chế độ kiosk trên màn cảm ứng: một hộp thoại phải bấm "Đã
+        hiểu" mới đi tiếp được chặn luôn cả người tiếp theo đang xếp hàng, nên
+        thông báo một chiều đi bằng toast, chỉ còn câu hỏi xác nhận
+        (``_confirm``) là giữ dạng hộp thoại.
+        """
+        self._toast(kind, message, title=title, key=None)
+
+    def _confirm(
+        self,
+        title: str,
+        message: str,
+        *,
+        confirm_text: str = "Đồng ý",
+        danger: bool = False,
+    ) -> bool:
+        """Hỏi xác nhận. Trả về True nếu người dùng chọn nút khẳng định."""
+        dialog, button_row = self._build_notify_dialog(
+            "warn" if danger else "info", title, message
+        )
+        btn_cancel = QPushButton("Huỷ")
+        btn_cancel.setObjectName("secondaryBtn")
+        btn_cancel.clicked.connect(dialog.reject)
+        btn_ok = QPushButton(confirm_text)
+        btn_ok.setObjectName("deleteBtn" if danger else "primaryBtn")
+        btn_ok.setMinimumWidth(140)
+        btn_ok.clicked.connect(dialog.accept)
+        button_row.addWidget(btn_cancel)
+        button_row.addWidget(btn_ok)
+        return dialog.exec() == QDialog.DialogCode.Accepted
 
     # ---------------------------------------------------------------- window
     # Kích thước "vừa vặn nhất" phụ thuộc màn hình đang cắm: màn RK3588S ngoài
@@ -394,25 +527,10 @@ class MainWindow(QWidget):
         status_row.addWidget(self.att_status_label, stretch=1)
         actions_layout.addLayout(status_row)
 
-        # 2. Kết quả của thao tác vừa bấm — tạm thời, tự ẩn khi thành công.
-        self.action_banner = QFrame()
-        self.action_banner.setObjectName("actionBanner")
-        banner_layout = QVBoxLayout(self.action_banner)
-        banner_layout.setContentsMargins(12, 8, 12, 8)
-        banner_layout.setSpacing(1)
-        self.banner_kind = QLabel()
-        self.banner_kind.setObjectName("bannerKind")
-        self.banner_text = QLabel()
-        self.banner_text.setObjectName("bannerText")
-        self.banner_text.setWordWrap(True)
-        banner_layout.addWidget(self.banner_kind)
-        banner_layout.addWidget(self.banner_text)
-        self.action_banner.hide()
-        actions_layout.addWidget(self.action_banner)
-
-        self._banner_timer = QTimer(self)
-        self._banner_timer.setSingleShot(True)
-        self._banner_timer.timeout.connect(self.action_banner.hide)
+        # 2. Kết quả của thao tác vừa bấm giờ đi bằng toast nổi ở góc trên–phải
+        # (xem ui/toast.py), không còn khối banner chen trong cột này nữa: nó
+        # đẩy hai nút CLOCK IN/OUT tụt xuống mỗi lần có thông báo, và ở chỗ đó
+        # thì người đang đứng nhìn camera gần như không thấy.
 
         # Offline-sync panel. Luôn theo ngày hôm nay — gộp mọi lần chạy app
         # trong ngày — chứ không phải tổng tích luỹ cả đời máy. Giữ đúng hai
@@ -570,25 +688,24 @@ class MainWindow(QWidget):
             self.members_table.setCellWidget(i, 3, container)
 
     def _on_delete_member(self, user_id, user_name):
-        reply = QMessageBox.question(
-            self,
-            "Confirm Delete",
-            f"Are you sure you want to delete member '{user_name}' (ID: {user_id})?\nThis action cannot be undone.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        )
+        if not self._confirm(
+            "Xoá thành viên",
+            f"Xoá '{user_name}' (ID {user_id}) khỏi hệ thống?\n"
+            "Toàn bộ ảnh mẫu của người này sẽ mất và không khôi phục được.",
+            confirm_text="Xoá",
+            danger=True,
+        ):
+            return
 
-        if reply == QMessageBox.StandardButton.Yes:
-            if self.controller.delete_member(user_id):
-                QMessageBox.information(
-                    self, "Deleted", f"Member {user_name} has been removed."
-                )
-                self._load_members_list()
-            else:
-                QMessageBox.warning(
-                    self,
-                    "Error",
-                    "Could not delete member. Check connection to database.",
-                )
+        if self.controller.delete_member(user_id):
+            self._notify("ok", "Đã xoá", f"Đã xoá thành viên {user_name} (ID {user_id}).")
+            self._load_members_list()
+        else:
+            self._notify(
+                "error",
+                "Không xoá được",
+                "Không xoá được thành viên. Kiểm tra kết nối tới cơ sở dữ liệu.",
+            )
 
     def _go_home(self):
         # Stop any active registration
@@ -609,8 +726,7 @@ class MainWindow(QWidget):
         self.controller.clear_identification()
         self.att_status_icon.hide()
         self.att_status_label.setText("Scanning for credentials...")
-        self._banner_timer.stop()
-        self.action_banner.hide()
+        self.toasts.dismiss("attendance")
         # Rời trang giữa lúc đang nhận diện thì hai nút bị khoá dở; mở lại,
         # trừ khi vẫn còn một lượt gửi web đang chạy.
         if self._attendance_future is None and self.controller.attendance.urls_configured():
@@ -685,12 +801,16 @@ class MainWindow(QWidget):
         uid_s = self.user_id_edit.text().strip()
         name = self.user_name_edit.text().strip()
         if not uid_s or not name:
-            QMessageBox.warning(self, "Missing Info", "Enter user_id and full name.")
+            self._notify(
+                "warn", "Thiếu thông tin", "Hãy nhập cả mã nhân viên và họ tên."
+            )
             return
         try:
             uid = int(uid_s)
         except ValueError:
-            QMessageBox.warning(self, "User ID", "User ID must be an integer.")
+            self._notify(
+                "warn", "Mã không hợp lệ", "Mã nhân viên phải là số nguyên."
+            )
             return
 
         target = int(self.sample_count_spin.value())
@@ -737,13 +857,22 @@ class MainWindow(QWidget):
         self.sample_count_spin.setEnabled(True)
 
         if success:
-            QMessageBox.information(self, "Registration", message)
+            # Kèm ảnh khuôn mặt vừa thu: người đứng máy thấy ngay đã đăng ký
+            # đúng người, không phải mở lại danh sách thành viên để kiểm tra.
+            self._toast(
+                "ok",
+                message,
+                title="ĐÃ ĐĂNG KÝ",
+                caption="Ảnh mẫu cuối cùng vừa thu",
+                image_jpeg=self.controller.get_evidence_jpeg(),
+                key=None,
+            )
             # Clear the form and go back home, otherwise the next operator
             # lands on the previous person's ID and name still filled in.
             self._reset_register_form()
             self.stack.setCurrentIndex(0)
         else:
-            QMessageBox.warning(self, "Registration", message)
+            self._notify("error", "Đăng ký không thành công", message)
             self.reg_status_label.setText(f"Failed: {message}")
 
         self.register_progress.setValue(0)
@@ -881,7 +1010,14 @@ class MainWindow(QWidget):
         self.btn_out.setEnabled(False)
         self.att_status_icon.hide()
         self.att_status_label.setText("Đang nhận diện...")
-        self._show_banner("pending", f"{title}: đang nhận diện khuôn mặt...")
+        # Tiêu đề chỉ mang *loại* thông báo, còn hành động (check-in hay
+        # check-out) đứng đầu phần thân. Nhồi cả hai vào tiêu đề thì nó chen
+        # với đồng hồ ở cùng dòng và thẻ trông chật.
+        self._toast(
+            "pending",
+            f"{title} · đang đối chiếu khuôn mặt...",
+            title="ĐANG NHẬN DIỆN",
+        )
         self._identify_future = self._executor.submit(
             self.controller.identify_from_preview
         )
@@ -896,52 +1032,60 @@ class MainWindow(QWidget):
 
         if not res.get("ok"):
             if res.get("status") == "fake_face":
-                reason = "nghi ngờ giả mạo khuôn mặt."
+                fake = float(res.get("fake_percent", 0.0))
+                # Ngắn gọn: khối chữ bên dưới đã giải thích kỹ vì sao bị từ
+                # chối, toast chỉ cần nói kết quả và cho xem ảnh máy đã chụp.
+                self._abort_attendance(
+                    f"{title} bị từ chối · nghi <b>ảnh chụp hoặc màn hình "
+                    "điện thoại</b>.",
+                    kind="spoof",
+                    caption=(f"Độ nghi giả mạo {fake:.0f}%" if fake > 0 else None),
+                    with_evidence=True,
+                )
             else:
-                reason = str(res.get("message") or "không nhận diện được.")
-            self._abort_attendance(f"{title}: chưa gửi được — {reason}")
+                self._abort_attendance(
+                    f"{title} chưa gửi được · "
+                    + str(res.get("message") or "không nhận diện được khuôn mặt."),
+                )
             return
         if not res.get("matched"):
             self._abort_attendance(
-                f"{title}: người này chưa có trong hệ thống, hãy đăng ký trước."
+                "Người này <b>chưa có trong hệ thống</b>. Hãy đăng ký trước khi "
+                "điểm danh.",
+                kind="warn",
+                title="CHƯA ĐĂNG KÝ",
+                with_evidence=True,
             )
             return
         if not res.get("is_real", False):
             self._abort_attendance(
-                f"{title}: chưa gửi được — nghi ngờ giả mạo khuôn mặt."
+                f"{title} bị từ chối · nghi ngờ giả mạo khuôn mặt.",
+                kind="spoof",
+                with_evidence=True,
             )
             return
 
         self._submit_attendance(title, action)
 
-    def _abort_attendance(self, message: str) -> None:
-        self._show_banner("error", message)
+    def _abort_attendance(
+        self,
+        message: str,
+        *,
+        kind: str = "error",
+        title: str | None = None,
+        caption: str | None = None,
+        with_evidence: bool = False,
+    ) -> None:
+        self._toast(
+            kind,
+            message,
+            title=title,
+            caption=caption,
+            image_jpeg=self.controller.get_evidence_jpeg() if with_evidence else None,
+        )
         if self.controller.attendance.urls_configured():
             self.btn_in.setEnabled(True)
             self.btn_out.setEnabled(True)
-
-    # Banner palette: left border, label colour, heading.
-    _BANNER_STYLES = {
-        "pending": ("#38bdf8", "#38bdf8", "ĐANG GỬI"),
-        "ok": ("#4ade80", "#4ade80", "THÀNH CÔNG"),
-        "offline": ("#fbbf24", "#fbbf24", "ĐÃ LƯU OFFLINE"),
-        "error": ("#f87171", "#f87171", "KHÔNG THỰC HIỆN ĐƯỢC"),
-    }
-
-    def _show_banner(self, kind: str, text: str, hide_after_ms: int = 0) -> None:
-        border, colour, heading = self._BANNER_STYLES[kind]
-        self.action_banner.setStyleSheet(
-            f"#actionBanner {{ background-color: rgba(15, 23, 42, 0.75);"
-            f" border-left-color: {border}; }}"
-        )
-        self.banner_kind.setText(
-            f"<span style='color:{colour};'>{heading}</span>"
-        )
-        self.banner_text.setText(text)
-        self.action_banner.show()
-        self._banner_timer.stop()
-        if hide_after_ms:
-            self._banner_timer.start(hide_after_ms)
 
     def _submit_attendance(self, title: str, action) -> None:
         """Run check-in/check-out off the GUI thread.
@@ -955,7 +1099,17 @@ class MainWindow(QWidget):
         self.btn_in.setEnabled(False)
         self.btn_out.setEnabled(False)
         self._attendance_title = title
-        self._show_banner("pending", f"Đang gửi {title} lên web...")
+        name = (self.controller.last_identified_result or {}).get("user_name")
+        self._toast(
+            "pending",
+            (
+                f"{title} · <b>{name}</b>"
+                if name
+                else f"Đang gửi {title} lên web..."
+            ),
+            title="ĐANG GỬI LÊN WEB",
+            image_jpeg=self.controller.get_evidence_jpeg(),
+        )
         self._attendance_future = self._net_executor.submit(action)
 
     def _finish_attendance(self, future: Future) -> None:
@@ -966,10 +1120,21 @@ class MainWindow(QWidget):
         title = getattr(self, "_attendance_title", "Attendance")
         self._update_sync_status()
 
+        # Ảnh minh chứng: đúng khung hình vừa được gửi kèm lên web. Đưa lên
+        # toast để người vận hành thấy ngay máy đã ghi nhận *ai*, thay vì chỉ
+        # đọc một cái tên.
+        evidence = self.controller.get_evidence_jpeg()
+        name = (self.controller.last_identified_result or {}).get("user_name")
+        who = f"<b>{name}</b> · " if name else ""
+
         try:
             r = future.result()
         except Exception as exc:
-            self._show_banner("error", f"{title}: lỗi không mong đợi — {exc}")
+            self._toast(
+                "error",
+                f"{title} lỗi không mong đợi · {exc}",
+                image_jpeg=evidence,
+            )
             return
 
         message = str(r.get("message") or "").replace("\n", "<br>")
@@ -977,20 +1142,29 @@ class MainWindow(QWidget):
             # Offline is a SUCCESS for the operator: the record is saved and
             # will sync itself. Showing it in alarm red made people think the
             # check-in had been lost.
-            self._show_banner(
+            self._toast(
                 "offline",
-                f"{title} đã được ghi nhận và lưu trên máy.<br>"
-                "Hệ thống sẽ tự gửi lên web khi có mạng trở lại.",
-                hide_after_ms=10000,
+                f"{who}{title} đã ghi nhận, <b>lưu trên máy</b> và sẽ tự gửi "
+                "khi có mạng.",
+                caption="Ảnh minh chứng lưu kèm bản ghi",
+                image_jpeg=evidence,
             )
         elif r.get("success"):
-            # Không thêm tiền tố hành động: tiêu đề banner đã là "THÀNH CÔNG"
+            # Không thêm tiền tố hành động: tiêu đề toast đã là "THÀNH CÔNG"
             # và câu trả lời của web đã nói rõ đây là check-in hay check-out,
             # nên "Check-out — Checkout thành công" chỉ là nói hai lần.
-            self._show_banner("ok", message, hide_after_ms=8000)
+            self._toast(
+                "ok",
+                f"{who}{message}",
+                caption="Ảnh minh chứng đã gửi kèm lên web",
+                image_jpeg=evidence,
+            )
         else:
-            # Errors stay on screen until the next action.
-            self._show_banner("error", f"{title}: {message}")
+            self._toast(
+                "error",
+                f"{title} không ghi nhận được · {message}",
+                image_jpeg=evidence,
+            )
 
     _SYNC_STATUS_TEXT = {
         "pending": ("#fbbf24", "Đang chờ gửi"),
@@ -1017,8 +1191,8 @@ class MainWindow(QWidget):
         pending_fn = getattr(attendance, "pending_events", None)
         synced_fn = getattr(attendance, "synced_events", None)
         if not callable(pending_fn):
-            QMessageBox.information(
-                self, "Đồng bộ", "Bản này chưa hỗ trợ xem chi tiết hàng đợi."
+            self._notify(
+                "info", "Đồng bộ", "Bản này chưa hỗ trợ xem chi tiết hàng đợi."
             )
             return
 
@@ -1189,36 +1363,41 @@ class MainWindow(QWidget):
             try:
                 changed = attendance.requeue_events([event.event_id])
             except Exception as exc:
-                QMessageBox.warning(self, "Đồng bộ", f"Không gửi lại được: {exc}")
+                self._notify("error", "Không gửi lại được", str(exc))
                 return
             reload_pending()
             self._update_sync_status()
             if changed:
-                self._show_banner(
+                self._toast(
                     "pending",
-                    f"Đang gửi lại điểm danh của {event.user_name}...",
-                    hide_after_ms=6000,
+                    f"Đang gửi lại điểm danh của <b>{event.user_name}</b>...",
+                    title="ĐỒNG BỘ LẠI",
+                    timeout_ms=6000,
+                    key="sync",
                 )
             else:
-                QMessageBox.information(
-                    self, "Đồng bộ", "Bản ghi này đã ở trong hàng đợi rồi."
+                self._notify(
+                    "info", "Đồng bộ", "Bản ghi này đã ở trong hàng đợi rồi."
                 )
 
         def retry_all() -> None:
             try:
                 changed = attendance.requeue_events(None)
             except Exception as exc:
-                QMessageBox.warning(self, "Đồng bộ", f"Không gửi lại được: {exc}")
+                self._notify("error", "Không gửi lại được", str(exc))
                 return
             reload_pending()
             self._update_sync_status()
-            QMessageBox.information(
-                self,
-                "Đồng bộ",
-                f"Đã đưa {changed} bản ghi trở lại hàng đợi."
-                if changed
-                else "Không có bản ghi nào cần gửi lại.",
-            )
+            if changed:
+                self._notify(
+                    "ok",
+                    "Đã đưa vào hàng đợi",
+                    f"{changed} bản ghi sẽ được gửi lên web ở lượt đồng bộ kế tiếp.",
+                )
+            else:
+                self._notify(
+                    "info", "Đồng bộ", "Không có bản ghi nào cần gửi lại."
+                )
 
         btn_retry.clicked.connect(retry_all)
         # Đổi tab là đọc lại: hàng đợi chạy nền nên danh sách cũ hết hạn nhanh.
@@ -1311,6 +1490,7 @@ class MainWindow(QWidget):
         # vẫn được lưu trong SQLite (cột last_error) để tra khi cần.
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        self.toasts.dismiss_all()
         if self._reg_thread and self._reg_thread.isRunning():
             if self._reg_worker:
                 self._reg_worker.stop()

@@ -51,6 +51,10 @@ class FaceController:
         self._latest_frame: np.ndarray | None = None
         self._preview_seq = 0
         self._last_jpeg: bytes | None = None
+        # Ảnh minh chứng cho giao diện: đúng khung hình vừa gửi kèm lên web,
+        # nhưng cắt quanh khuôn mặt và lật gương cho khớp với những gì người
+        # đứng trước máy nhìn thấy trong ô camera.
+        self._last_face_jpeg: bytes | None = None
         self._preview_running = False
         self._preview_thread: threading.Thread | None = None
 
@@ -67,6 +71,7 @@ class FaceController:
             self.last_identified_result = None
             self._last_identified = None
             self._last_jpeg = None
+            self._last_face_jpeg = None
 
     def start_preview(self) -> None:
         with self._lock:
@@ -171,12 +176,59 @@ class FaceController:
             f"real={real:.2f}% | fake={fake:.2f}%"
         )
 
-    def _encode_last_jpeg(self, frame: np.ndarray) -> None:
+    def _encode_last_jpeg(
+        self, frame: np.ndarray, bbox: Any | None = None
+    ) -> None:
         ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
         if ok:
             self._last_jpeg = buf.tobytes()
         else:
             self._last_jpeg = None
+        self._last_face_jpeg = self._encode_face_thumb(frame, bbox)
+
+    @staticmethod
+    def _encode_face_thumb(
+        frame: np.ndarray, bbox: Any | None, size: int = 192
+    ) -> bytes | None:
+        """Ảnh vuông quanh khuôn mặt, cỡ tem, để hiện trong thông báo.
+
+        Cố ý nhỏ và mã hoá riêng: bản gửi lên web là nguyên khung Full HD, đưa
+        thẳng vào giao diện thì mỗi lần vẽ lại toast là một lần Qt phải thu nhỏ
+        ảnh 1920x1080 — quá đắt trên RK3588S.
+        """
+        if bbox is None:
+            return None
+        try:
+            x1, y1, x2, y2 = (int(round(float(v))) for v in list(bbox)[:4])
+        except (TypeError, ValueError):
+            return None
+
+        h, w = frame.shape[:2]
+        cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+        # Ô vuông rộng hơn khung mặt một chút: cắt sát quá thì mất cằm và tóc,
+        # ảnh trông như bị xén nhầm.
+        half = max(x2 - x1, y2 - y1) * 0.72
+        sx1 = max(0, int(cx - half))
+        sy1 = max(0, int(cy - half * 1.06))
+        sx2 = min(w, int(cx + half))
+        sy2 = min(h, int(cy + half * 1.06))
+        if sx2 - sx1 < 16 or sy2 - sy1 < 16:
+            return None
+
+        crop = cv2.resize(
+            frame[sy1:sy2, sx1:sx2], (size, size), interpolation=cv2.INTER_AREA
+        )
+        # Ô camera trên giao diện được lật gương, nên ảnh minh chứng cũng phải
+        # lật — không thì người dùng thấy một khuôn mặt "ngược" với cái họ vừa
+        # nhìn và tưởng là ảnh của người khác.
+        crop = cv2.flip(crop, 1)
+        ok, buf = cv2.imencode(".jpg", crop, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+        return buf.tobytes() if ok else None
+
+    def get_evidence_jpeg(self) -> bytes | None:
+        """Ảnh khuôn mặt của lượt nhận diện gần nhất (None nếu chưa có)."""
+        with self._lock:
+            return self._last_face_jpeg
 
     def process_face_frame(self, frame: np.ndarray) -> dict[str, Any]:
         """Detect + liveness + embedding; no Chroma / HTTP."""
@@ -202,6 +254,9 @@ class FaceController:
             "fake_score": float(liv.fake_score),
         }
         if not liv.is_real:
+            # Vẫn giữ lại ảnh khuôn mặt: một lượt bị từ chối vì nghi giả mạo là
+            # đúng lúc người vận hành cần nhìn thấy máy đã chụp được cái gì.
+            self._last_face_jpeg = self._encode_face_thumb(frame, face.get("bbox"))
             # "Không đạt liveness" là ngôn ngữ kỹ thuật, người dùng đứng trước
             # máy không hiểu phải làm gì. Nói thẳng là nghi ngờ giả mạo và chỉ
             # ra cách xử lý.
@@ -226,7 +281,7 @@ class FaceController:
                 "liveness": liveness,
             }
         emb_n = self._normalize(np.asarray(emb))
-        self._encode_last_jpeg(frame)
+        self._encode_last_jpeg(frame, face.get("bbox"))
         return {
             "ok": True,
             "status": "ok",

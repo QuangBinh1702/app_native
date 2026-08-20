@@ -2,6 +2,7 @@ from PySide6.QtGui import QIcon, QPixmap, QPainter
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtSvg import QSvgRenderer
 import base64
+import re
 
 # Lucide-like SVG Icons (Teal color)
 ICONS_SVG = {
@@ -14,13 +15,23 @@ ICONS_SVG = {
     # Tam giác cảnh báo cho màn hình nghi ngờ giả mạo. Vẽ bằng SVG chứ không
     # dùng emoji: RK3588S thường không có font emoji nên ⚠️ sẽ ra ô vuông.
     "alert": """<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>""",
+    # Bộ icon cho thông báo: thành công / lỗi / thông tin / mất mạng / đang gửi.
+    "check": """<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>""",
+    "error": """<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="15" x2="9" y1="9" y2="15"/><line x1="9" x2="15" y1="9" y2="15"/></svg>""",
+    "info": """<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="16" y2="12"/><line x1="12" x2="12.01" y1="8" y2="8"/></svg>""",
+    "offline": """<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2 2 20 20"/><path d="M5.78 5.78A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.3-.19"/><path d="M21.53 16.5A4.5 4.5 0 0 0 17.5 10h-1.79A7 7 0 0 0 10 5.07"/></svg>""",
+    "sending": """<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>""",
 }
 
-def get_robot_pixmap(name: str, size: int = 24) -> QPixmap:
+def get_robot_pixmap(name: str, size: int = 24, color: str | None = None) -> QPixmap:
+    """Icon SVG dựng thành pixmap; ``color`` ghi đè màu nét vẽ của icon."""
     if name not in ICONS_SVG:
         return QPixmap()
 
-    svg_data = ICONS_SVG[name].encode('utf-8')
+    svg = ICONS_SVG[name]
+    if color:
+        svg = re.sub(r'stroke="#[0-9a-fA-F]{3,8}"', f'stroke="{color}"', svg)
+    svg_data = svg.encode('utf-8')
     renderer = QSvgRenderer(svg_data)
 
     pixmap = QPixmap(QSize(size, size))
@@ -43,7 +54,11 @@ def get_robot_icon(name: str, size: int = 24) -> QIcon:
 
 ROBOT_COLORS = {
     "bg_dark": "#020617",  # Deep Slate Navy
-    "bg_radial_start": "rgba(6, 182, 212, 0.15)",
+    # Màu này phải ĐỤC. Trước đây nó là rgba(6,182,212,0.15): cả nền app trở
+    # thành bán trong suốt, và vì `QWidget { background: transparent }` ở trên
+    # nên phía dưới không có gì tô — màn hình Home hiện ra xám bạc thay vì xanh
+    # đen. Đây chính là màu cũ đã trộn sẵn trên nền #020617.
+    "bg_radial_start": "#04283b",
     "primary": "#22d3ee",  # Cyan 400
     "primary_hover": "#67e8f9",
     "primary_glow": "rgba(34, 211, 238, 0.25)",
@@ -164,24 +179,8 @@ QPushButton#secondaryBtn:hover {
     border: 1px solid %(text_dim)s;
 }
 
-/* Attendance result banner — transient feedback for the last action, kept
-   separate from the identity card so neither can overwrite the other. */
-#actionBanner {
-    border-radius: 12px;
-    border-left-width: 4px;
-    border-left-style: solid;
-}
-
-#bannerKind {
-    font-size: 11px;
-    font-weight: 800;
-    letter-spacing: 1px;
-}
-
-#bannerText {
-    color: %(text_main)s;
-    font-size: 13px;
-}
+/* Phản hồi của thao tác vừa bấm giờ là toast nổi (ui/toast.py) — thẻ đó tự vẽ
+   bằng QPainter nên không có QSS ở đây. */
 
 /* Offline-sync panel */
 #syncPanel {
@@ -199,6 +198,23 @@ QPushButton#secondaryBtn:hover {
 #syncStats {
     color: %(text_dim)s;
     font-size: 12px;
+}
+
+/* Hộp thông báo dùng chung (thay cho QMessageBox mặc định). */
+#notifyCard {
+    background-color: rgba(15, 23, 42, 0.96);
+    border: 1px solid %(glass_border)s;
+    border-radius: 20px;
+}
+
+#notifyTitle {
+    font-size: 18px;
+    font-weight: 800;
+}
+
+#notifyText {
+    color: %(text_dim)s;
+    font-size: 14px;
 }
 
 /* Bảng hai tab của hộp thoại đồng bộ. */
