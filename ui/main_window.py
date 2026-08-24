@@ -8,6 +8,7 @@ from PySide6.QtCore import QRect, QSize, Qt, QThread, QTimer
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QIcon,
     QGuiApplication,
     QImage,
     QPainter,
@@ -37,7 +38,17 @@ from PySide6.QtWidgets import (
 import config.settings as settings
 from face_controller import FaceController
 from module.registration_worker import RegistrationWorker
-from ui.robot_theme import ROBOT_STYLE, get_robot_icon, get_robot_pixmap
+from ui.robot_theme import (
+    Theme,
+    build_qss,
+    current_theme,
+    get_robot_icon,
+    get_robot_pixmap,
+    next_theme,
+    set_theme,
+    theme_swatch,
+    tint,
+)
 from ui.toast import ToastManager
 
 
@@ -47,14 +58,23 @@ class MainWindow(QWidget):
     _REGISTER_VIEW_INDEX = 1
     _ATTENDANCE_VIEW_INDEX = 2
 
+    # Bảng trạng thái đồng bộ offline cạnh camera. Tắt vì người đứng điểm danh
+    # không cần đọc nó: mất mạng thì bản ghi vẫn được lưu và tự gửi lại, còn
+    # toast lúc check-in đã báo "lưu trên máy" rồi. Đặt True để hiện lại bảng
+    # (kèm nút "Chi tiết" và vòng cập nhật 2 giây).
+    SHOW_SYNC_PANEL = False
+
     def __init__(self, controller: FaceController):
         super().__init__()
         self.controller = controller
         self.setWindowTitle("HR Robot - Innovation Space")
         self._apply_screen_sizing()
 
-        # Set Global Theme
-        self.setStyleSheet(ROBOT_STYLE)
+        # Những widget không lấy màu qua QSS được — icon SVG, ảnh, khối HTML —
+        # đăng ký một hàm tô lại vào đây; đổi giao diện là gọi hết một lượt.
+        self._themed: list[Any] = []
+        self._theme_buttons: list[QPushButton] = []
+        self.setStyleSheet(build_qss(current_theme()))
 
         # Main Container with Background
         self.main_layout = QVBoxLayout(self)
@@ -71,6 +91,10 @@ class MainWindow(QWidget):
 
         self._preview_seq = -1
         self._preview_label = None
+        # Kết quả Identify gần nhất, giữ lại để vẽ lại được khối chữ danh tính
+        # bằng bảng màu mới khi người dùng đổi giao diện giữa chừng.
+        self._last_identify: dict | None = None
+        self._spoof_percent: float | None = None
 
         # Toast nổi lên trên mọi trang: thông báo phải thấy được dù đang ở màn
         # hình nào, và không được đẩy layout của trang đang mở.
@@ -116,26 +140,114 @@ class MainWindow(QWidget):
         self._sync_status_timer.timeout.connect(self._update_sync_status)
         # 2 s, not 1 s: this reads SQLite on the GUI thread and the panel only
         # ever changes on a check-in or a sync tick, neither of which is fast.
-        self._sync_status_timer.start(2000)
-        self._update_sync_status()
+        # Panel đang ẩn thì không chạy vòng này: mỗi nhịp là một lần đọc SQLite
+        # trên GUI thread, trên RK3588S đó là chi phí thật cho thứ không ai thấy.
+        if self.SHOW_SYNC_PANEL:
+            self._sync_status_timer.start(2000)
+            self._update_sync_status()
 
         # Current Camera Target
         self.active_camera_label = None
 
+        self._apply_responsive_metrics()
+
+    # ----------------------------------------------------------- giao diện
+    def _register_themed(self, retint) -> None:
+        """Ghi nhận một hàm tô màu lại và chạy nó ngay với giao diện hiện tại."""
+        self._themed.append(retint)
+        retint(current_theme())
+
+    def _retint_spoof_icon(self, theme: Theme) -> None:
+        self.att_status_icon.setPixmap(get_robot_pixmap("alert", 30, theme.error))
+        self.att_status_icon.setStyleSheet(
+            f"background-color: {tint(theme.error, 0.14)};"
+            f" border: 1px solid {tint(theme.error, 0.35)};"
+            f" border-radius: 18px;"
+        )
+
+    def _themed_icon(
+        self, button: QPushButton, icon_name: str, size: int, token: str = "primary"
+    ) -> None:
+        """Gắn icon cho nút và tô lại mỗi khi đổi giao diện.
+
+        Icon là SVG có màu nét vẽ nằm ngay trong chuỗi, QSS không với tới được,
+        nên phải dựng lại pixmap bằng màu mới.
+        """
+        self._register_themed(
+            lambda theme, b=button, n=icon_name, s=size, k=token: b.setIcon(
+                get_robot_icon(n, s, getattr(theme, k))
+            )
+        )
+
+    def _theme_button(self) -> QPushButton:
+        """Nút đổi giao diện — mỗi màn hình một cái, cùng chung một trạng thái."""
+        button = QPushButton()
+        button.setObjectName("themeBtn")
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.setIconSize(QSize(18, 18))
+        button.clicked.connect(self._toggle_theme)
+        self._theme_buttons.append(button)
+        self._refresh_theme_buttons()
+        return button
+
+    def _refresh_theme_buttons(self) -> None:
+        # Nút luôn nói tên bộ SẮP bật, không phải bộ đang dùng: người ta bấm nó
+        # để lấy cái gì thì hiện cái đó.
+        nxt = next_theme()
+        for button in self._theme_buttons:
+            button.setText(f"  {nxt.name}")
+            button.setIcon(QIcon(theme_swatch(nxt, 18)))
+            button.setToolTip(f"Đổi giao diện: {nxt.name} — {nxt.tagline}  (F2)")
+
+    def _toggle_theme(self) -> None:
+        theme = set_theme(next_theme().key)
+        self._apply_theme()
+        self._toast(
+            "info",
+            f"Đã chuyển sang giao diện <b>{theme.name}</b> · {theme.tagline}",
+            title="GIAO DIỆN",
+            timeout_ms=4000,
+            key="theme",
+        )
+
+    def _apply_theme(self) -> None:
+        """Vẽ lại toàn bộ giao diện bằng bảng màu đang chọn."""
+        theme = current_theme()
+        self.setStyleSheet(build_qss(theme))
+        self._refresh_theme_buttons()
+        for retint in self._themed:
+            retint(theme)
+        # Mấy khối chữ dựng bằng HTML mang màu trong chính chuỗi của chúng, nên
+        # phải dựng lại chứ stylesheet mới không với tới được.
+        self._redraw_identity_panel()
+        self._update_sync_status()
+        self.toasts.refresh_theme()
+        # Danh sách thành viên có nút xoá mang icon riêng; chỉ nạp lại khi đang
+        # đứng ở trang đó, mở lại trang lúc nào cũng tự nạp.
+        if self.stack.currentIndex() == 3:
+            self._load_members_list()
+
     # ------------------------------------------------------------ thông báo
-    # icon, màu nhấn — dùng chung cho hộp thoại và banner để mọi thông báo
-    # trong app trông như cùng một hệ.
+    # icon + tên trường màu trong Theme — dùng chung cho hộp thoại và toast để
+    # mọi thông báo trong app trông như cùng một hệ.
     _NOTIFY_KINDS = {
-        "ok": ("check", "#4ade80"),
-        "error": ("error", "#f87171"),
-        "warn": ("alert", "#fbbf24"),
-        "info": ("info", "#38bdf8"),
+        "ok": ("check", "ok"),
+        "error": ("error", "error"),
+        "warn": ("alert", "warn"),
+        "info": ("info", "info"),
     }
 
     @staticmethod
     def _tint(hex_color: str, alpha: float) -> str:
-        colour = QColor(hex_color)
-        return f"rgba({colour.red()}, {colour.green()}, {colour.blue()}, {alpha})"
+        return tint(hex_color, alpha)
+
+    @staticmethod
+    def _kind_colour(kind: str) -> tuple[str, str]:
+        """(tên icon, mã màu) cho một loại thông báo, theo giao diện hiện tại."""
+        icon, token = MainWindow._NOTIFY_KINDS.get(
+            kind, MainWindow._NOTIFY_KINDS["info"]
+        )
+        return icon, getattr(current_theme(), token)
 
     def _icon_badge(self, icon_name: str, colour: str, size: int = 56) -> QLabel:
         """Icon đặt trong khung bo tròn nền cùng tông — mô-típ dùng lại nhiều chỗ."""
@@ -153,10 +265,10 @@ class MainWindow(QWidget):
     def _build_notify_dialog(
         self, kind: str, title: str, message: str
     ) -> tuple[QDialog, QHBoxLayout]:
-        icon_name, colour = self._NOTIFY_KINDS.get(kind, self._NOTIFY_KINDS["info"])
+        icon_name, colour = self._kind_colour(kind)
         dialog = QDialog(self)
         dialog.setWindowTitle(title)
-        dialog.setStyleSheet(ROBOT_STYLE)
+        dialog.setStyleSheet(build_qss(current_theme()))
         dialog.setMinimumWidth(460)
 
         shell = QVBoxLayout(dialog)
@@ -285,6 +397,35 @@ class MainWindow(QWidget):
             available.top() + (available.height() - restore.height()) // 2,
         )
 
+    # Cỡ chữ và cỡ thẻ ở màn hình chính tính theo chiều cao cửa sổ. Màn hình
+    # hiện trường của RK3588S có thể chỉ 1024x600: để nguyên 56px cho tiêu đề
+    # và 220px cho thẻ là ba thẻ bị đẩy tụt xuống dưới mép màn hình.
+    def _apply_responsive_metrics(self) -> None:
+        cards = getattr(self, "home_cards", None)
+        if not cards:
+            return
+        height = max(360, self.height())
+
+        def clamp(low: int, value: float, high: int) -> int:
+            return int(max(low, min(high, value)))
+
+        title_font = self.home_title.font()
+        title_font.setPixelSize(clamp(30, height * 0.062, 56))
+        title_font.setWeight(QFont.Weight.Black)
+        self.home_title.setFont(title_font)
+
+        subtitle_font = self.home_subtitle.font()
+        subtitle_font.setPixelSize(clamp(15, height * 0.028, 24))
+        self.home_subtitle.setFont(subtitle_font)
+
+        card_height = clamp(172, height * 0.27, 232)
+        for card in cards:
+            card.setFixedHeight(card_height)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._apply_responsive_metrics()
+
     def show_scaled_to_screen(self) -> None:
         """Mở app ở kích thước lớn nhất của màn hình đang dùng.
 
@@ -310,66 +451,139 @@ class MainWindow(QWidget):
             self.showMaximized()
             event.accept()
             return
+        if key == Qt.Key.Key_F2:
+            # Ở chế độ kiosk toàn màn hình, bàn phím thường là cách duy nhất
+            # nhanh hơn việc quay về Home để bấm nút.
+            self._toggle_theme()
+            event.accept()
+            return
         super().keyPressEvent(event)
 
     def _init_home_view(self):
         view = QWidget()
         layout = QVBoxLayout(view)
-        layout.setContentsMargins(40, 40, 40, 40)
+        layout.setContentsMargins(40, 24, 40, 40)
         layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
+        # Nút đổi giao diện chỉ có ở màn hình chính này — đây là thiết lập, đặt
+        # một chỗ là đủ; ba màn hình kia giữ nguyên thanh tiêu đề cũ. Ở chế độ
+        # kiosk còn có phím F2 dùng được từ bất cứ đâu.
+        #
+        # Nằm bên TRÁI chứ không phải góc phải: góc trên–phải là chỗ toast rơi
+        # xuống (toast báo đăng ký xong hiện ngay trên màn hình này), để nút ở
+        # đó thì cứ có thông báo là nút bị che.
+        top_row = QHBoxLayout()
+        top_row.addWidget(self._theme_button())
+        top_row.addStretch()
+        layout.addLayout(top_row)
+
         # Welcome Header
-        title = QLabel("Welcome to Innovation Space")
-        title.setObjectName("welcomeTitle")
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.home_title = QLabel("Welcome to Innovation Space")
+        self.home_title.setObjectName("welcomeTitle")
+        self.home_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        subtitle = QLabel("How can I help you today?")
-        subtitle.setObjectName("welcomeSubtitle")
-        subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.home_subtitle = QLabel("How can I help you today?")
+        self.home_subtitle.setObjectName("welcomeSubtitle")
+        self.home_subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        layout.addStretch(1)
-        layout.addWidget(title)
-        layout.addWidget(subtitle)
-        layout.addSpacing(20)
+        layout.addStretch(2)
+        layout.addWidget(self.home_title)
+        layout.addWidget(self.home_subtitle)
+        layout.addSpacing(34)
 
-        # Action Cards
+        # Ba thẻ hành động. Trước đây chúng là QPushButton có sẵn icon + nhãn
+        # hai dòng, cỡ cứng 260x220: icon nằm bên trái nhãn nên khối chữ lệch
+        # hẳn về một bên, và trên màn hình rộng thì ba ô bé tí nằm giữa một
+        # khoảng trống mênh mông. Giờ mỗi thẻ tự dựng layout riêng bên trong và
+        # co giãn theo bề ngang cửa sổ.
         cards_layout = QHBoxLayout()
-        cards_layout.setSpacing(30)
-
-        # Card 1: Register
-        btn_reg = QPushButton(" Register New\nMember")
-        btn_reg.setObjectName("actionCard")
-        btn_reg.setFixedSize(260, 220)
-        btn_reg.setIcon(get_robot_icon("user_plus", 48))
-        btn_reg.setIconSize(QSize(48, 48))
-        btn_reg.clicked.connect(lambda: self.stack.setCurrentIndex(1))
-
-        # Card 2: Attendance
-        btn_att = QPushButton(" Check in /\nCheck out")
-        btn_att.setObjectName("actionCard")
-        btn_att.setFixedSize(260, 220)
-        btn_att.setIcon(get_robot_icon("fingerprint", 48))
-        btn_att.setIconSize(QSize(48, 48))
-        btn_att.clicked.connect(lambda: self.stack.setCurrentIndex(2))
-
-        # Card 3: Management
-        btn_mgr = QPushButton(" Manage\nMembers")
-        btn_mgr.setObjectName("actionCard")
-        btn_mgr.setFixedSize(260, 220)
-        btn_mgr.setIcon(get_robot_icon("users", 48))
-        btn_mgr.setIconSize(QSize(48, 48))
-        btn_mgr.clicked.connect(self._go_manage_members)
-
+        cards_layout.setSpacing(26)
         cards_layout.addStretch(1)
-        cards_layout.addWidget(btn_reg)
-        cards_layout.addWidget(btn_att)
-        cards_layout.addWidget(btn_mgr)
+        self.home_cards = [
+            self._home_card(
+                "user_plus",
+                "Register New Member",
+                "Thu ảnh mẫu, thêm người mới",
+                lambda: self.stack.setCurrentIndex(self._REGISTER_VIEW_INDEX),
+            ),
+            self._home_card(
+                "fingerprint",
+                "Check in / Check out",
+                "Nhận diện và ghi nhận giờ ra vào",
+                lambda: self.stack.setCurrentIndex(self._ATTENDANCE_VIEW_INDEX),
+            ),
+            self._home_card(
+                "users",
+                "Manage Members",
+                "Xem và xoá người đã đăng ký",
+                self._go_manage_members,
+            ),
+        ]
+        for card in self.home_cards:
+            cards_layout.addWidget(card, 3)
         cards_layout.addStretch(1)
 
         layout.addLayout(cards_layout)
-        layout.addStretch(1)
+        layout.addStretch(3)
 
         self.stack.addWidget(view)
+
+    def _home_card(
+        self, icon_name: str, title: str, subtitle: str, on_click
+    ) -> QPushButton:
+        """Một thẻ ở màn hình chính: huy hiệu icon, tên, một dòng mô tả."""
+        card = QPushButton()
+        card.setObjectName("actionCard")
+        card.setCursor(Qt.CursorShape.PointingHandCursor)
+        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        card.setMinimumWidth(210)
+        card.setMaximumWidth(360)
+        card.clicked.connect(on_click)
+
+        inner = QVBoxLayout(card)
+        inner.setContentsMargins(22, 22, 22, 22)
+        inner.setSpacing(0)
+        # Khối icon + chữ canh giữa theo chiều dọc: thẻ nào mô tả dài phải xuống
+        # hai dòng thì vẫn cân, không bị dồn lên trên để hở một mảng trống dưới.
+        inner.addStretch(1)
+
+        badge = QLabel()
+        badge.setFixedSize(76, 76)
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._register_themed(
+            lambda theme, b=badge, n=icon_name: self._retint_card_badge(theme, b, n)
+        )
+        inner.addWidget(badge, 0, Qt.AlignmentFlag.AlignHCenter)
+        inner.addSpacing(18)
+
+        name = QLabel(title)
+        name.setObjectName("cardTitle")
+        name.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        name.setWordWrap(True)
+        inner.addWidget(name)
+        inner.addSpacing(7)
+
+        note = QLabel(subtitle)
+        note.setObjectName("cardSubtitle")
+        note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        note.setWordWrap(True)
+        inner.addWidget(note)
+        inner.addStretch(1)
+
+        # Con trỏ và cú bấm phải rơi vào chính cái nút, không phải mấy nhãn
+        # nằm trên nó — nếu không thì bấm trúng chữ là không ăn.
+        for child in (badge, name, note):
+            child.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        return card
+
+    @staticmethod
+    def _retint_card_badge(theme: Theme, badge: QLabel, icon_name: str) -> None:
+        badge.setPixmap(get_robot_pixmap(icon_name, 36, theme.primary))
+        badge.setStyleSheet(
+            f"background-color: {tint(theme.primary, 0.13)};"
+            f" border: 1px solid {tint(theme.primary, 0.30)};"
+            f" border-radius: 26px;"
+        )
 
     def _init_register_view(self):
         view = QWidget()
@@ -380,8 +594,8 @@ class MainWindow(QWidget):
         header_layout = QHBoxLayout()
         back_btn = QPushButton(" Back")
         back_btn.setObjectName("secondaryBtn")
-        back_btn.setIcon(get_robot_icon("arrow_left", 16))
         back_btn.clicked.connect(self._go_home)
+        self._themed_icon(back_btn, "arrow_left", 16, "text")
 
         title = QLabel("Member Registration")
         title.setObjectName("sectionHeader")
@@ -461,8 +675,8 @@ class MainWindow(QWidget):
         header_layout = QHBoxLayout()
         back_btn = QPushButton(" Back")
         back_btn.setObjectName("secondaryBtn")
-        back_btn.setIcon(get_robot_icon("arrow_left", 16))
         back_btn.clicked.connect(self._go_home)
+        self._themed_icon(back_btn, "arrow_left", 16, "text")
 
         title = QLabel("Check in / Check out")
         title.setObjectName("sectionHeader")
@@ -505,15 +719,10 @@ class MainWindow(QWidget):
         # nền đỏ nhạt và canh giữa theo chiều dọc của khối chữ — icon trần,
         # nét mảnh đứng cạnh dòng tiêu đề 24px trông lạc lõng.
         self.att_status_icon = QLabel()
-        self.att_status_icon.setPixmap(get_robot_pixmap("alert", 30))
         self.att_status_icon.setFixedSize(56, 56)
         self.att_status_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.att_status_icon.setStyleSheet(
-            "background-color: rgba(239, 68, 68, 0.14);"
-            " border: 1px solid rgba(239, 68, 68, 0.35);"
-            " border-radius: 18px;"
-        )
         self.att_status_icon.hide()
+        self._register_themed(self._retint_spoof_icon)
         status_row.addWidget(
             self.att_status_icon, alignment=Qt.AlignmentFlag.AlignVCenter
         )
@@ -535,6 +744,11 @@ class MainWindow(QWidget):
         # Offline-sync panel. Luôn theo ngày hôm nay — gộp mọi lần chạy app
         # trong ngày — chứ không phải tổng tích luỹ cả đời máy. Giữ đúng hai
         # dòng: panel này nằm cạnh camera, cao thêm là đẩy nút xuống dưới màn.
+        #
+        # ĐANG TẮT (SHOW_SYNC_PANEL = False): người dùng cuối không cần nhìn
+        # trạng thái đồng bộ — offline vẫn điểm danh được và hàng đợi tự gửi
+        # lại. Widget vẫn được tạo (chỉ ẩn) để _update_sync_status() và
+        # _show_sync_detail() không phải sửa gì; đổi cờ về True là hiện lại.
         sync_box = QFrame()
         sync_box.setObjectName("syncPanel")
         sync_layout = QVBoxLayout(sync_box)
@@ -570,6 +784,11 @@ class MainWindow(QWidget):
         sync_layout.addWidget(self.sync_status_label)
 
         actions_layout.addWidget(sync_box)
+        self.sync_box = sync_box
+        if not self.SHOW_SYNC_PANEL:
+            # Ẩn cả khối, không chỉ chữ: widget ẩn trong layout chiếm 0 chiều
+            # cao nên hai nút CLOCK IN/OUT nhích lên đúng chỗ cũ.
+            sync_box.hide()
 
         actions_layout.addStretch()
 
@@ -605,8 +824,8 @@ class MainWindow(QWidget):
         header_layout = QHBoxLayout()
         back_btn = QPushButton(" Back")
         back_btn.setObjectName("secondaryBtn")
-        back_btn.setIcon(get_robot_icon("arrow_left", 16))
         back_btn.clicked.connect(self._go_home)
+        self._themed_icon(back_btn, "arrow_left", 16, "text")
 
         title = QLabel("Member Management")
         title.setObjectName("sectionHeader")
@@ -618,8 +837,8 @@ class MainWindow(QWidget):
 
         refresh_btn = QPushButton(" Refresh List")
         refresh_btn.setObjectName("secondaryBtn")
-        refresh_btn.setIcon(get_robot_icon("refresh", 16))
         refresh_btn.clicked.connect(self._load_members_list)
+        self._themed_icon(refresh_btn, "refresh", 16, "text")
         header_layout.addWidget(refresh_btn)
 
         layout.addLayout(header_layout)
@@ -673,7 +892,7 @@ class MainWindow(QWidget):
             # Delete Button
             del_btn = QPushButton(" Delete")
             del_btn.setObjectName("deleteBtn")
-            del_btn.setIcon(get_robot_icon("trash", 14))
+            del_btn.setIcon(get_robot_icon("trash", 14, current_theme().error))
             del_btn.setMinimumHeight(32)
             del_btn.clicked.connect(
                 lambda checked=False, u=uid, n=name: self._on_delete_member(u, n)
@@ -723,6 +942,8 @@ class MainWindow(QWidget):
         càng không được check-in bằng — danh tính của người trước.
         """
         self._pending_attendance = None
+        self._last_identify = None
+        self._spoof_percent = None
         self.controller.clear_identification()
         self.att_status_icon.hide()
         self.att_status_label.setText("Scanning for credentials...")
@@ -843,11 +1064,16 @@ class MainWindow(QWidget):
         self.register_progress.setValue(current)
 
     def _handle_worker_status(self, message: str) -> None:
+        theme = current_theme()
         self.reg_status_label.setText(message)
         if "HƯỚNG DẪN" in message:
-            self.reg_status_label.setStyleSheet("color: #22d3ee; font-weight: bold; font-size: 16px;")
+            self.reg_status_label.setStyleSheet(
+                f"color: {theme.primary}; font-weight: bold; font-size: 16px;"
+            )
         else:
-            self.reg_status_label.setStyleSheet("color: #94a3b8; font-size: 14px;")
+            self.reg_status_label.setStyleSheet(
+                f"color: {theme.text_dim}; font-size: 14px;"
+            )
 
     def _handle_worker_finished(self, success: bool, message: str) -> None:
         self.btn_register.setText("START REGISTRATION")
@@ -885,7 +1111,9 @@ class MainWindow(QWidget):
         self.sample_count_spin.setValue(settings.REGISTRATION_TARGET_SAMPLES)
         self.register_progress.setValue(0)
         self.reg_status_label.setText("Ready to initialize identity sequence.")
-        self.reg_status_label.setStyleSheet("color: #94a3b8; font-size: 14px;")
+        self.reg_status_label.setStyleSheet(
+            f"color: {current_theme().text_dim}; font-size: 14px;"
+        )
 
     def _poll_worker_results(self) -> None:
         if self._identify_future is not None and self._identify_future.done():
@@ -911,13 +1139,29 @@ class MainWindow(QWidget):
             self._finish_attendance(self._attendance_future)
 
     def _handle_identify_result(self, res: dict) -> None:
+        # Nhớ lại kết quả để dựng lại được khối chữ này nếu người dùng đổi giao
+        # diện: màu nằm ngay trong chuỗi HTML nên stylesheet mới không sửa được.
+        self._last_identify = res
+        self._spoof_percent = None
+        if not res.get("ok") and res.get("status") == "fake_face":
+            self._spoof_percent = float(res.get("fake_percent", 0.0))
+        self._redraw_identity_panel()
+
+    def _redraw_identity_panel(self) -> None:
+        """Vẽ khối danh tính bên phải màn hình check-in bằng màu hiện hành."""
+        res = self._last_identify
+        if res is None:
+            return
+        if self._spoof_percent is not None:
+            self._show_spoof_warning(self._spoof_percent)
+            return
+
+        theme = current_theme()
         if not res.get("ok"):
-            if res.get("status") == "fake_face":
-                self._show_spoof_warning(float(res.get("fake_percent", 0.0)))
-                return
             self.att_status_icon.hide()
             self.att_status_label.setText(
-                f"<div style='color: #94a3b8; font-size: 18px;'>{res.get('message', 'Error')}</div>"
+                f"<div style='color: {theme.text_dim}; font-size: 18px;'>"
+                f"{res.get('message', 'Error')}</div>"
             )
             return
 
@@ -929,17 +1173,20 @@ class MainWindow(QWidget):
         matched = res.get("matched", False)
 
         if matched:
-            identity = f"{name} <span style='font-size: 14px; font-weight: normal; color: #64748b;'>(ID {uid})</span>"
+            identity = (
+                f"{name} <span style='font-size: 14px; font-weight: normal;"
+                f" color: {theme.text_faint};'>(ID {uid})</span>"
+            )
             prefix = "ĐÃ NHẬN DIỆN"
-            color = "#22d3ee"  # Cyan
+            color = theme.primary
         else:
             identity = name
             prefix = "KẾT QUẢ"
-            color = "#94a3b8"  # Gray
+            color = theme.text_dim
 
-        # If fake, override color to Red
+        # If fake, override color to the error tone
         if not is_real:
-            color = "#ef4444"
+            color = theme.error
             prefix = "CẢNH BÁO GIẢ MẠO"
             self.att_status_icon.show()
         else:
@@ -948,13 +1195,13 @@ class MainWindow(QWidget):
         status_html = f"""
             <div style="line-height: 150%;">
                 <div style="color: {color}; font-size: 12px; font-weight: bold; letter-spacing: 1px;">{prefix}</div>
-                <div style="color: white; font-size: 28px; font-weight: 800; margin-top: 5px;">{identity}</div>
-                <div style="margin-top: 15px; padding-top: 10px; border-top: 1px solid #334155;">
-                    <span style="color: #94a3b8; font-size: 14px;">Match: </span>
-                    <span style="color: white; font-size: 16px; font-weight: bold;">{match:.1f}%</span>
-                    <span style="color: #334155; margin: 0 15px;">|</span>
-                    <span style="color: #94a3b8; font-size: 14px;">Real: </span>
-                    <span style="color: {'#4ade80' if is_real else '#f87171'}; font-size: 16px; font-weight: bold;">{live:.1f}%</span>
+                <div style="color: {theme.text}; font-size: 28px; font-weight: 800; margin-top: 5px;">{identity}</div>
+                <div style="margin-top: 15px; padding-top: 10px; border-top: 1px solid {theme.divider};">
+                    <span style="color: {theme.text_dim}; font-size: 14px;">Match: </span>
+                    <span style="color: {theme.text}; font-size: 16px; font-weight: bold;">{match:.1f}%</span>
+                    <span style="color: {theme.divider}; margin: 0 15px;">|</span>
+                    <span style="color: {theme.text_dim}; font-size: 14px;">Real: </span>
+                    <span style="color: {theme.ok if is_real else theme.error}; font-size: 16px; font-weight: bold;">{live:.1f}%</span>
                 </div>
             </div>
         """
@@ -964,12 +1211,13 @@ class MainWindow(QWidget):
         """Báo rõ 'nghi ngờ giả mạo' thay vì thuật ngữ liveness.
 
         Giữ thật ngắn: người đứng trước máy chỉ cần biết bị từ chối vì nghi
-        ảnh/màn hình và phải làm gì. Banner phía dưới cố tình không lặp lại nội
-        dung này — hai khối chữ giống nhau chồng lên nhau đọc rất mệt.
+        ảnh/màn hình và phải làm gì. Toast cố tình không lặp lại nội dung này —
+        hai khối chữ giống nhau chồng lên nhau đọc rất mệt.
         """
+        theme = current_theme()
         self.att_status_icon.show()
         score = (
-            f"<span style='color: #94a3b8; font-weight: 600;'>"
+            f"<span style='color: {theme.text_dim}; font-weight: 600;'>"
             f" &nbsp;·&nbsp; {fake_percent:.0f}%</span>"
             if fake_percent > 0.0
             else ""
@@ -977,9 +1225,9 @@ class MainWindow(QWidget):
         self.att_status_label.setText(
             f"""
             <div style="line-height: 132%;">
-                <div style="color: #ef4444; font-size: 11px; font-weight: 800; letter-spacing: 1.5px;">CẢNH BÁO GIẢ MẠO{score}</div>
-                <div style="color: #f87171; font-size: 24px; font-weight: 800; margin-top: 6px;">Khuôn mặt không hợp lệ</div>
-                <div style="color: #94a3b8; font-size: 14px; margin-top: 8px;">
+                <div style="color: {theme.error}; font-size: 11px; font-weight: 800; letter-spacing: 1.5px;">CẢNH BÁO GIẢ MẠO{score}</div>
+                <div style="color: {theme.error}; font-size: 24px; font-weight: 800; margin-top: 6px;">Khuôn mặt không hợp lệ</div>
+                <div style="color: {theme.text_dim}; font-size: 14px; margin-top: 8px;">
                     Nghi ảnh chụp hoặc màn hình điện thoại.<br>
                     Hãy để người thật đứng trước camera.
                 </div>
@@ -1053,7 +1301,7 @@ class MainWindow(QWidget):
                 "Người này <b>chưa có trong hệ thống</b>. Hãy đăng ký trước khi "
                 "điểm danh.",
                 kind="warn",
-                title="CHƯA ĐĂNG KÝ",
+                title="KHÁCH",
                 with_evidence=True,
             )
             return
@@ -1166,10 +1414,11 @@ class MainWindow(QWidget):
                 image_jpeg=evidence,
             )
 
+    # (tên trường màu trong Theme, nhãn) cho từng trạng thái hàng đợi.
     _SYNC_STATUS_TEXT = {
-        "pending": ("#fbbf24", "Đang chờ gửi"),
-        "failed": ("#fbbf24", "Chờ gửi lại (mất mạng)"),
-        "permanent_failed": ("#f87171", "Web từ chối — cần gửi lại"),
+        "pending": ("warn", "Đang chờ gửi"),
+        "failed": ("warn", "Chờ gửi lại (mất mạng)"),
+        "permanent_failed": ("error", "Web từ chối — cần gửi lại"),
     }
 
     @staticmethod
@@ -1198,7 +1447,7 @@ class MainWindow(QWidget):
 
         dialog = QDialog(self)
         dialog.setWindowTitle("Đồng bộ điểm danh")
-        dialog.setStyleSheet(ROBOT_STYLE)
+        dialog.setStyleSheet(build_qss(current_theme()))
         dialog.resize(820, 480)
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(20, 20, 20, 20)
@@ -1277,11 +1526,13 @@ class MainWindow(QWidget):
                 btn_retry.setEnabled(False)
                 return
 
+            theme = current_theme()
             rows, colours, retryable = [], [], 0
             for event in events:
-                colour, status_text = self._SYNC_STATUS_TEXT.get(
-                    event.status, ("#94a3b8", event.status)
+                token, status_text = self._SYNC_STATUS_TEXT.get(
+                    event.status, ("text_dim", event.status)
                 )
+                colour = getattr(theme, token)
                 if event.status in ("failed", "permanent_failed"):
                     retryable += 1
                 rows.append(
@@ -1320,13 +1571,14 @@ class MainWindow(QWidget):
 
             if events:
                 pending_summary.setText(
-                    f"<span style='color:#e2e8f0;'>{len(events)}</span> lượt điểm danh "
-                    "chưa lên web. Máy vẫn tự gửi lại khi có mạng; nút bên dưới "
-                    "chỉ cần dùng cho các bản ghi bị web từ chối."
+                    f"<span style='color:{theme.text};'>{len(events)}</span> lượt "
+                    "điểm danh chưa lên web. Máy vẫn tự gửi lại khi có mạng; nút "
+                    "bên dưới chỉ cần dùng cho các bản ghi bị web từ chối."
                 )
             else:
                 pending_summary.setText(
-                    "<span style='color:#4ade80;'>Không còn bản ghi nào chờ gửi.</span>"
+                    f"<span style='color:{theme.ok};'>Không còn bản ghi nào chờ "
+                    "gửi.</span>"
                 )
             btn_retry.setEnabled(retryable > 0)
 
@@ -1352,8 +1604,8 @@ class MainWindow(QWidget):
             ]
             fill(sent_table, rows, ["" for _ in rows])
             sent_summary.setText(
-                f"<span style='color:#4ade80;'>{len(events)}</span> lượt đã lên web "
-                "hôm nay."
+                f"<span style='color:{current_theme().ok};'>{len(events)}</span> "
+                "lượt đã lên web hôm nay."
                 if events
                 else "Hôm nay chưa có lượt nào lên web."
             )
@@ -1419,13 +1671,20 @@ class MainWindow(QWidget):
             return str(iso_ts)[:19]
 
     def _update_sync_status(self) -> None:
+        if not self.SHOW_SYNC_PANEL:
+            # Bảng đang ẩn — bỏ luôn phần đọc hàng đợi, không chỉ phần vẽ.
+            return
+
         label = getattr(self, "sync_status_label", None)
         if label is None:
             return
 
+        theme = current_theme()
         attendance = self.controller.attendance
         if not attendance.urls_configured():
-            self.sync_headline.setText("<span style='color:#64748b;'>● Chưa bật</span>")
+            self.sync_headline.setText(
+                f"<span style='color:{theme.text_faint};'>● Chưa bật</span>"
+            )
             self.sync_day_label.setText("")
             label.setText("Thiếu URL check-in/check-out trong .env")
             return
@@ -1438,7 +1697,9 @@ class MainWindow(QWidget):
         try:
             report = report_fn("day")
         except Exception as exc:
-            self.sync_headline.setText("<span style='color:#f87171;'>● Lỗi hàng đợi</span>")
+            self.sync_headline.setText(
+                f"<span style='color:{theme.error};'>● Lỗi hàng đợi</span>"
+            )
             label.setText(str(exc)[:120])
             return
 
@@ -1453,28 +1714,30 @@ class MainWindow(QWidget):
         # Amber, not red: losing Wi-Fi does not stop attendance — records are
         # queued locally. Red here made operators think the system was down.
         if outages_open:
-            color, text = "#fbbf24", "● MẤT MẠNG — vẫn điểm danh được"
+            color, text = theme.warn, "● MẤT MẠNG — vẫn điểm danh được"
         elif not online:
-            color, text = "#fbbf24", "● Đang dò lại mạng"
+            color, text = theme.warn, "● Đang dò lại mạng"
         else:
-            color, text = "#4ade80", "● Đã kết nối"
+            color, text = theme.ok, "● Đã kết nối"
         self.sync_headline.setText(f"<span style='color:{color};'>{text}</span>")
         self.sync_day_label.setText(str(report.get("label", "")))
 
         # One dense line: outages · offline queued/synced/waiting.
-        parts = [f"<span style='color:#e2e8f0;'>{outages}</span> lượt mất mạng"]
+        parts = [f"<span style='color:{theme.text};'>{outages}</span> lượt mất mạng"]
         if offline_events:
             parts.append(
-                f"offline <span style='color:#e2e8f0;'>{offline_events}</span>"
-                f" (<span style='color:#4ade80;'>{offline_synced}</span> đã đồng bộ"
+                f"offline <span style='color:{theme.text};'>{offline_events}</span>"
+                f" (<span style='color:{theme.ok};'>{offline_synced}</span> đã đồng bộ"
                 + (
-                    f", <span style='color:#fbbf24;'>{offline_waiting}</span> chờ)"
+                    f", <span style='color:{theme.warn};'>{offline_waiting}</span> chờ)"
                     if offline_waiting
                     else ")"
                 )
             )
         if offline_failed:
-            parts.append(f"<span style='color:#f87171;'>{offline_failed}</span> lỗi")
+            parts.append(
+                f"<span style='color:{theme.error};'>{offline_failed}</span> lỗi"
+            )
         label.setText(" · ".join(parts))
 
         # Which day / which meeting, plus the online tally, live in the tooltip

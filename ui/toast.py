@@ -55,7 +55,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QGraphicsOpacityEffect, QWidget
 
-from ui.robot_theme import get_robot_pixmap
+from ui.robot_theme import current_theme, get_robot_pixmap
 
 try:  # settings là tuỳ chọn — module này phải chạy được cả khi đứng một mình
     import config.settings as _settings
@@ -68,7 +68,7 @@ except Exception:  # pragma: no cover - chỉ xảy ra khi chạy tách khỏi a
 # --------------------------------------------------------------------- kiểu
 @dataclass(frozen=True)
 class ToastKind:
-    accent: str  # màu nhấn
+    token: str  # tên trường màu trong Theme — màu lấy theo giao diện đang dùng
     heading: str  # tiêu đề mặc định
     icon: str  # tên icon trong robot_theme.ICONS_SVG
     timeout_ms: int  # 0 = ở lại tới khi bị thay thế
@@ -78,13 +78,13 @@ class ToastKind:
 # và thẻ trông chật. Chi tiết (check-in hay check-out, của ai) thuộc về phần
 # thân bên dưới.
 TOAST_KINDS: dict[str, ToastKind] = {
-    "pending": ToastKind("#22d3ee", "ĐANG XỬ LÝ", "sending", 0),
-    "ok": ToastKind("#34d399", "THÀNH CÔNG", "check", 6000),
-    "offline": ToastKind("#fbbf24", "LƯU OFFLINE", "offline", 10000),
-    "warn": ToastKind("#fbbf24", "CHÚ Ý", "alert", 8000),
-    "error": ToastKind("#fb7185", "LỖI", "error", 10000),
-    "spoof": ToastKind("#f43f5e", "NGHI GIẢ MẠO", "alert", 10000),
-    "info": ToastKind("#38bdf8", "THÔNG TIN", "info", 7000),
+    "pending": ToastKind("primary", "ĐANG XỬ LÝ", "sending", 0),
+    "ok": ToastKind("ok", "THÀNH CÔNG", "check", 6000),
+    "offline": ToastKind("warn", "LƯU OFFLINE", "offline", 10000),
+    "warn": ToastKind("warn", "CHÚ Ý", "alert", 8000),
+    "error": ToastKind("error", "LỖI", "error", 10000),
+    "spoof": ToastKind("error", "NGHI GIẢ MẠO", "alert", 10000),
+    "info": ToastKind("info", "THÔNG TIN", "info", 7000),
 }
 
 # Kích thước — cố định để hai toast chồng nhau không so le bề ngang.
@@ -219,13 +219,19 @@ class Toast(QWidget):
         self._start_life()
         self.update()
 
+    def accent(self) -> str:
+        """Màu nhấn của loại thông báo này, theo giao diện đang dùng."""
+        theme = current_theme()
+        return getattr(theme, self.kind.token, theme.primary)
+
     def _document(self, width: int) -> QTextDocument:
+        theme = current_theme()
         doc = QTextDocument()
         doc.setDefaultFont(_font(13, QFont.Weight.Normal))
         doc.setDocumentMargin(0)
         doc.setDefaultStyleSheet(
-            "p { color: #dbe4ef; line-height: 146%; margin: 0px; }"
-            " b, strong { color: #ffffff; }"
+            f"p {{ color: {theme.toast_ink}; line-height: 146%; margin: 0px; }}"
+            f" b, strong {{ color: {theme.text}; }}"
         )
         doc.setHtml(f"<p>{self.text}</p>")
         doc.setTextWidth(width)
@@ -306,6 +312,11 @@ class Toast(QWidget):
             return max(0.0, min(1.0, self._remaining_ms / self.timeout_ms))
         left = self._remaining_ms - self._elapsed.elapsed()
         return max(0.0, min(1.0, left / self.timeout_ms))
+
+    def invalidate_cache(self) -> None:
+        """Bỏ pixmap đệm — gọi khi đổi giao diện, màu thẻ phải vẽ lại từ đầu."""
+        self._cache = None
+        self.update()
 
     def capture_pose(self, progress: float = 0.62, phase: float = 0.18) -> None:
         """Ghim thẻ ở một khoảnh khắc cố định để chụp ảnh minh hoạ."""
@@ -431,7 +442,8 @@ class Toast(QWidget):
         path = QPainterPath()
         path.addRoundedRect(card, _RADIUS, _RADIUS)
 
-        accent = QColor(self.kind.accent)
+        accent_hex = self.accent()
+        accent = QColor(accent_hex)
 
         # Vệt sáng quét ngang một lần — dấu hiệu "vừa có chuyện tốt xảy ra".
         if self._sheen_active and self._sheen > 0.0:
@@ -450,7 +462,7 @@ class Toast(QWidget):
         if self.kind_name == "pending" and not self._has_image():
             ring = self._slot_rect().adjusted(-4, -4, 4, 4)
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            pen = QPen(_rgba(self.kind.accent, 0.18), 2.0)
+            pen = QPen(_rgba(accent_hex, 0.18), 2.0)
             painter.setPen(pen)
             painter.drawEllipse(ring)
             pen = QPen(accent, 2.6)
@@ -478,7 +490,7 @@ class Toast(QWidget):
                 _PROGRESS_H,
             )
             grad = QLinearGradient(bar.left(), 0, card.right(), 0)
-            grad.setColorAt(0.0, _rgba(self.kind.accent, 0.35))
+            grad.setColorAt(0.0, _rgba(accent_hex, 0.35))
             grad.setColorAt(1.0, accent)
             painter.fillRect(bar, grad)
             painter.restore()
@@ -502,7 +514,9 @@ class Toast(QWidget):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
         card = QRectF(_SHADOW, _SHADOW, _CARD_W, self._card_h)
-        accent = QColor(self.kind.accent)
+        theme = current_theme()
+        accent_hex = self.accent()
+        accent = QColor(accent_hex)
 
         # Bóng đổ: vài lớp bo tròn nhoè dần. Rẻ hơn hẳn QGraphicsDropShadowEffect
         # (thứ bắt Qt dựng lại cả widget qua một bộ đệm mờ mỗi khung hình).
@@ -521,7 +535,7 @@ class Toast(QWidget):
         # nền, chưa tới mức thành một vệt sáng loè.
         for i in range(4, 0, -1):
             spread = i * 2.2
-            painter.setBrush(_rgba(self.kind.accent, 0.016))
+            painter.setBrush(_rgba(accent_hex, 0.016))
             painter.drawRoundedRect(
                 card.adjusted(-spread, -spread + 2, spread, spread + 3),
                 _RADIUS + spread * 0.6,
@@ -535,15 +549,15 @@ class Toast(QWidget):
         # Đục hoàn toàn: thẻ hay nằm đè lên bảng đồng bộ và ô camera, chỉ cần
         # hở vài phần trăm là chữ phía sau lộ ra sau chữ của thẻ, đọc rất rối.
         body = QLinearGradient(card.topLeft(), card.bottomRight())
-        body.setColorAt(0.0, QColor(23, 34, 54))
-        body.setColorAt(0.55, QColor(15, 23, 42))
-        body.setColorAt(1.0, QColor(11, 18, 34))
+        body.setColorAt(0.0, QColor(theme.toast_top))
+        body.setColorAt(0.6, QColor(theme.toast_bottom).lighter(108))
+        body.setColorAt(1.0, QColor(theme.toast_bottom))
         painter.setBrush(body)
         painter.drawPath(path)
 
         tint = QLinearGradient(card.topLeft(), card.bottomLeft())
-        tint.setColorAt(0.0, _rgba(self.kind.accent, 0.085))
-        tint.setColorAt(0.75, _rgba(self.kind.accent, 0.0))
+        tint.setColorAt(0.0, _rgba(accent_hex, 0.085))
+        tint.setColorAt(0.75, _rgba(accent_hex, 0.0))
         painter.setBrush(tint)
         painter.drawPath(path)
 
@@ -561,7 +575,7 @@ class Toast(QWidget):
         # Viền: sáng ở trên (bắt sáng), nhạt dần xuống dưới.
         border = QLinearGradient(card.topLeft(), card.bottomLeft())
         border.setColorAt(0.0, _rgba("#ffffff", 0.13))
-        border.setColorAt(0.5, _rgba(self.kind.accent, 0.16))
+        border.setColorAt(0.5, _rgba(accent_hex, 0.16))
         border.setColorAt(1.0, _rgba("#ffffff", 0.04))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(QPen(border, 1.1))
@@ -593,8 +607,8 @@ class Toast(QWidget):
         painter.save()
         painter.setClipPath(path)
         spot = QRadialGradient(slot.center(), _AVATAR * 1.5)
-        spot.setColorAt(0.0, _rgba(self.kind.accent, 0.10))
-        spot.setColorAt(1.0, _rgba(self.kind.accent, 0.0))
+        spot.setColorAt(0.0, _rgba(accent_hex, 0.10))
+        spot.setColorAt(1.0, _rgba(accent_hex, 0.0))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(spot)
         painter.drawPath(path)
@@ -621,7 +635,7 @@ class Toast(QWidget):
 
         # Giờ, canh phải cùng dòng với tiêu đề.
         painter.setFont(_font(10, QFont.Weight.Medium, 0.2))
-        painter.setPen(_rgba("#8296ab", 0.9))
+        painter.setPen(_rgba(theme.text_faint, 1.0))
         painter.drawText(
             QRectF(text_x, y, self._text_w, title_h),
             int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
@@ -635,14 +649,14 @@ class Toast(QWidget):
         painter.save()
         painter.translate(text_x, y)
         ctx = QAbstractTextDocumentLayout.PaintContext()
-        ctx.palette.setColor(QPalette.ColorRole.Text, QColor("#e2e8f0"))
+        ctx.palette.setColor(QPalette.ColorRole.Text, QColor(theme.toast_ink))
         doc.documentLayout().draw(painter, ctx)
         painter.restore()
         y += int(doc.size().height())
 
         if self.caption:
             painter.setFont(_font(10, QFont.Weight.Medium, 0.4))
-            painter.setPen(_rgba("#7d90a5", 0.95))
+            painter.setPen(_rgba(theme.text_faint, 0.95))
             painter.drawText(
                 QRectF(text_x, y + 2, self._text_w, 14),
                 int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
@@ -665,18 +679,19 @@ class Toast(QWidget):
         return pix
 
     def _paint_icon_badge(self, painter: QPainter, rect: QRectF) -> None:
+        accent_hex = self.accent()
         painter.setPen(Qt.PenStyle.NoPen)
         grad = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        grad.setColorAt(0.0, _rgba(self.kind.accent, 0.24))
-        grad.setColorAt(1.0, _rgba(self.kind.accent, 0.08))
+        grad.setColorAt(0.0, _rgba(accent_hex, 0.24))
+        grad.setColorAt(1.0, _rgba(accent_hex, 0.08))
         painter.setBrush(grad)
         painter.drawEllipse(rect)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(_rgba(self.kind.accent, 0.40), 1.2))
+        painter.setPen(QPen(_rgba(accent_hex, 0.40), 1.2))
         painter.drawEllipse(rect.adjusted(0.6, 0.6, -0.6, -0.6))
 
         size = 20
-        icon = get_robot_pixmap(self.kind.icon, size, self.kind.accent)
+        icon = get_robot_pixmap(self.kind.icon, size, accent_hex)
         painter.drawPixmap(
             int(rect.center().x() - size / 2), int(rect.center().y() - size / 2), icon
         )
@@ -687,6 +702,7 @@ class Toast(QWidget):
         Bo góc, viền màu nhấn, kèm một huy hiệu nhỏ ở góc dưới cho biết kết quả
         — nhìn một cái là biết ai vừa được ghi nhận, không cần đọc chữ.
         """
+        accent_hex = self.accent()
         clip = QPainterPath()
         clip.addRoundedRect(rect, 14, 14)
 
@@ -712,7 +728,7 @@ class Toast(QWidget):
         painter.restore()
 
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(_rgba(self.kind.accent, 0.65), 1.3))
+        painter.setPen(QPen(_rgba(accent_hex, 0.65), 1.3))
         painter.drawPath(clip)
 
         badge = 19
@@ -720,10 +736,11 @@ class Toast(QWidget):
         bx = rect.right() - badge + 4
         by = rect.bottom() - badge + 4
         badge_rect = QRectF(bx, by, badge, badge)
-        painter.setPen(QPen(QColor(13, 20, 36), 1.8))
-        painter.setBrush(QColor(self.kind.accent))
+        theme = current_theme()
+        painter.setPen(QPen(QColor(theme.toast_bottom), 1.8))
+        painter.setBrush(QColor(accent_hex))
         painter.drawEllipse(badge_rect)
-        icon = get_robot_pixmap(self.kind.icon, glyph, "#0b1222")
+        icon = get_robot_pixmap(self.kind.icon, glyph, theme.bg)
         painter.drawPixmap(
             int(bx + (badge - glyph) / 2), int(by + (badge - glyph) / 2), icon
         )
@@ -737,12 +754,17 @@ class ToastManager(QObject):
         host: QWidget,
         *,
         margin: int = 24,
+        margin_top: int = 26,
         spacing: int = 13,
         max_visible: int = 3,
     ) -> None:
         super().__init__(host)
         self.host = host
         self.margin = margin
+        # Lề trên tách riêng khỏi lề phải: cột toast chiếm nguyên góc trên–phải
+        # nên mọi nút bấm phải tránh chỗ này ra (xem thanh tiêu đề của các trang
+        # trong main_window — nút đổi giao diện nằm bên trái, cạnh tiêu đề).
+        self.margin_top = margin_top
         self.spacing = spacing
         self.max_visible = max_visible
         self._toasts: list[Toast] = []
@@ -813,6 +835,11 @@ class ToastManager(QObject):
         for toast in list(self._toasts):
             toast.dismiss()
 
+    def refresh_theme(self) -> None:
+        """Vẽ lại các thẻ đang hiện bằng bảng màu mới."""
+        for toast in self._toasts:
+            toast.invalidate_cache()
+
     def visible_toasts(self) -> list[Toast]:
         """Các thẻ còn sống, theo thứ tự từ trên xuống."""
         return [t for t in self._toasts if not t._closing]
@@ -826,7 +853,7 @@ class ToastManager(QObject):
         # Toạ độ tính theo widget (đã gồm lề bóng đổ), nên phải trừ _SHADOW để
         # mép *thẻ* — chứ không phải mép bóng — cách viền cửa sổ đúng `margin`.
         x = self.host.width() - _CARD_W - self.margin - _SHADOW
-        y = self.margin - _SHADOW
+        y = self.margin_top - _SHADOW
         for toast in self.visible_toasts()[:index]:
             y += toast._card_h + self.spacing
         return QPoint(x, y)

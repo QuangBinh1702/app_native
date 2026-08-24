@@ -39,6 +39,7 @@ from PySide6.QtCore import QRect, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import ui.toast as toast_module  # noqa: E402
+from ui.robot_theme import THEME_ORDER, current_theme, set_theme  # noqa: E402
 
 OUT_DIR = BASE_DIR / "docs" / "ui_preview"
 
@@ -210,7 +211,14 @@ class StubController:
     clock_out = clock_in
 
     def get_all_members(self):
-        return []
+        return [
+            {"user_id": 3, "user_name": "Nguyễn Văn Hiệp", "sample_count": 30},
+            {"user_id": 7, "user_name": "Trần Văn Lộc", "sample_count": 28},
+            {"user_id": 23, "user_name": "Nguyễn Quang Bình", "sample_count": 20},
+        ]
+
+    def delete_member(self, user_id):
+        return True
 
     def close(self) -> None:
         pass
@@ -275,18 +283,21 @@ def freeze(window, hover: bool = False) -> None:
     QApplication.processEvents()
 
 
-def shoot(window, name: str, hover: bool = False) -> None:
+PREFIX = ""  # tiền tố tên file — mang tên bộ giao diện đang chụp
+
+
+def shoot(window, name: str, hover: bool = False, closeup: bool = True) -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     freeze(window, hover)
-    window.grab().save(str(OUT_DIR / f"{name}.png"))
+    window.grab().save(str(OUT_DIR / f"{PREFIX}{name}.png"))
     alive = window.toasts.visible_toasts()
-    if alive:
+    if closeup and alive:
         first = alive[0]
         region = QRect(
             first.x() - 6, first.y() - 6, first.width() + 12, first.height() + 12
         )
-        window.grab(region).save(str(OUT_DIR / f"{name}_can_canh.png"))
-    print(f"[shot] {name}")
+        window.grab(region).save(str(OUT_DIR / f"{PREFIX}{name}_can_canh.png"))
+    print(f"[shot] {PREFIX}{name}")
 
 
 def run_attendance(app, window, controller, *, button, identify, submit, who) -> None:
@@ -307,20 +318,11 @@ def run_attendance(app, window, controller, *, button, identify, submit, who) ->
     pump(app, 0.25)
 
 
-def main() -> int:
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    app = QApplication(sys.argv)
-    # Ảnh tĩnh: tắt hoạt ảnh để toast nằm ngay ở vị trí cuối cùng.
-    toast_module.ANIMATIONS_ENABLED = SHOW
-
-    from ui.main_window import MainWindow  # sau khi đã vá onnxruntime
-
-    controller = StubController()
-    window = MainWindow(controller)
-    window.resize(1280, 800)
-    window.show()
+def capture_all(app, window, controller) -> None:
+    """Chụp trọn bộ trạng thái cho bộ giao diện đang bật."""
     window.stack.setCurrentIndex(window._ATTENDANCE_VIEW_INDEX)
-    pump(app, 0.4)
+    window.toasts.dismiss_all()
+    pump(app, 0.3)
 
     # 1–2. Check-in trót lọt: toast "đang gửi" rồi "thành công", kèm ảnh.
     controller.identify_delay = 0.0
@@ -435,6 +437,63 @@ def main() -> int:
     )
     pump(app, 0.2)
     shoot(window, "11_khi_cham_vao", hover=True)
+
+    # 12. Màn hình Home — nơi có nút đổi giao diện, và cũng là chỗ nhìn rõ
+    # nhất tổng thể bảng màu.
+    window.toasts.dismiss_all()
+    window.stack.setCurrentIndex(window._HOME_VIEW_INDEX)
+    pump(app, 0.35)
+    shoot(window, "12_home", closeup=False)
+    button = window._theme_buttons[0]
+    pos = button.mapTo(window, button.rect().topLeft())
+    window.grab(
+        QRect(pos.x() - 14, pos.y() - 12, button.width() + 28, button.height() + 24)
+    ).save(str(OUT_DIR / f"{PREFIX}12_nut_doi_giao_dien.png"))
+
+    # 13. Màn hình đăng ký, để thấy ô nhập / thanh tiến trình / nút chính.
+    window.stack.setCurrentIndex(window._REGISTER_VIEW_INDEX)
+    window.user_id_edit.setText("7")
+    window.user_name_edit.setText("Trần Văn Lộc")
+    window.register_progress.setRange(0, 30)
+    window.register_progress.setValue(18)
+    window._handle_worker_status("HƯỚNG DẪN: nhìn thẳng vào camera")
+    pump(app, 0.35)
+    shoot(window, "13_dang_ky", closeup=False)
+    window._reset_register_form()
+
+    # 14. Danh sách thành viên — kiểm chứng nút Refresh List vẫn nằm sát mép
+    # phải như bản gốc.
+    window._go_manage_members()
+    pump(app, 0.35)
+    shoot(window, "14_quan_ly", closeup=False)
+
+
+def main() -> int:
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    app = QApplication(sys.argv)
+    # Ảnh tĩnh: tắt hoạt ảnh để toast nằm ngay ở vị trí cuối cùng.
+    toast_module.ANIMATIONS_ENABLED = SHOW
+
+    from ui.main_window import MainWindow  # sau khi đã vá onnxruntime
+
+    controller = StubController()
+    window = MainWindow(controller)
+    window.resize(1280, 800)
+    window.show()
+    pump(app, 0.4)
+
+    global PREFIX
+    # Lựa chọn giao diện được ghi vào data/ui_prefs.json; script chỉ đi chụp
+    # ảnh nên phải trả lại đúng bộ người dùng đang dùng khi xong.
+    original = current_theme().key
+    for key in THEME_ORDER:
+        set_theme(key)
+        window._apply_theme()
+        PREFIX = f"{key}_"
+        pump(app, 0.3)
+        capture_all(app, window, controller)
+    set_theme(original)
+    window._apply_theme()
 
     print(f"\nĐã lưu ảnh vào {OUT_DIR}")
     if SHOW:
