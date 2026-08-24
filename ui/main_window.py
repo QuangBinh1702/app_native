@@ -1102,6 +1102,18 @@ class MainWindow(QWidget):
             self.reg_status_label.setText(f"Failed: {message}")
 
         self.register_progress.setValue(0)
+        # Dừng hẳn luồng trước khi buông tham chiếu Python cuối cùng tới nó.
+        # ``finished`` của worker được nối vào hàm này *trước* khi nối vào
+        # ``QThread.quit``, nên khi tới đây quit() mới chỉ nằm trong hàng đợi —
+        # luồng vẫn đang ở trong exec(). Gán None lúc đó là để PySide huỷ đối
+        # tượng C++ của một QThread đang chạy, và Qt đáp lại bằng qFatal, tức
+        # là app tắt ngay giữa chừng. Trước đây chỗ này gọi QMessageBox, và
+        # vòng lặp sự kiện lồng của hộp thoại vô tình xử lý hết quit() trong
+        # lúc chờ người dùng bấm OK; đổi sang toast không chặn thì lớp che đó
+        # biến mất. Đây đúng là cặp lệnh mà closeEvent đã dùng.
+        if self._reg_thread is not None:
+            self._reg_thread.quit()
+            self._reg_thread.wait(2000)
         self._reg_thread = None
         self._reg_worker = None
 
