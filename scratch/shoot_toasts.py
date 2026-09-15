@@ -197,7 +197,7 @@ class StubController:
     def get_evidence_jpeg(self):
         return self.thumbs.get(self.who)
 
-    def identify_from_preview(self) -> dict:
+    def identify_from_preview(self, action: str = "") -> dict:
         time.sleep(self.identify_delay)
         self.last_identified_result = (
             self.identify_result if self.identify_result.get("matched") else None

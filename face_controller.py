@@ -2,6 +2,7 @@
 
 import threading
 import time
+from datetime import datetime
 from typing import Any
 
 import cv2
@@ -13,7 +14,9 @@ from config.settings import LIVENESS_CROP_SCALE
 from embedding_store import EmbeddingStore
 from env import NativeAppConfig
 from module.camera_utils import open_camera
+from module.face_liveness.liveness_capture import capture as liveness_capture
 from module.face_liveness.liveness_contract import crop_liveness_face
+from module.identify_log import identify_log
 from module.pipeline import FaceRecognitionPipeline
 from vision_backend import create_liveness_detector, resolve_backend
 from vision_onnx import NativeOnnxFaceEngine
@@ -129,6 +132,7 @@ class FaceController:
         close_attendance = getattr(self.attendance, "close", None)
         if callable(close_attendance):
             close_attendance()
+        identify_log.close()
 
     @staticmethod
     def _valid_embedding(emb: np.ndarray | None) -> bool:
@@ -230,9 +234,24 @@ class FaceController:
         with self._lock:
             return self._last_face_jpeg
 
-    def process_face_frame(self, frame: np.ndarray) -> dict[str, Any]:
-        """Detect + liveness + embedding; no Chroma / HTTP."""
+    def process_face_frame(
+        self,
+        frame: np.ndarray,
+        source: str = "identify",
+        timings: dict[str, float] | None = None,
+    ) -> dict[str, Any]:
+        """Detect + liveness + embedding; no Chroma / HTTP.
+
+        ``source`` chỉ dùng để gắn nhãn mẫu khi bật thu thập dữ liệu liveness;
+        nó không ảnh hưởng gì tới quyết định nhận diện. ``timings``, nếu có,
+        nhận thời gian từng bước tính bằng ms để ghi số liệu.
+        """
+        t0 = time.perf_counter()
         faces = self.face_engine.detect_faces(frame)
+        if timings is not None:
+            # detect_faces tính luôn embedding cho khuôn mặt tìm được, nên số
+            # này là thời gian gộp của cả hai bước — không tách riêng được.
+            timings["detect_ms"] = (time.perf_counter() - t0) * 1000.0
         if len(faces) == 0:
             return {
                 "ok": False,
@@ -246,8 +265,23 @@ class FaceController:
                 "message": "Phát hiện nhiều khuôn mặt",
             }
         face = faces[0]
+        t0 = time.perf_counter()
         crop = crop_liveness_face(frame, face.get("bbox"), LIVENESS_CROP_SCALE)
         liv = self.liveness.predict(crop)
+        if timings is not None:
+            timings["liveness_ms"] = (time.perf_counter() - t0) * 1000.0
+        # Ghi lại mẫu để về sau chọn ngưỡng bằng số liệu. Mặc định tắt, và khi
+        # tắt thì hàm này thoát ngay ở dòng đầu — không tốn gì trên máy chạy
+        # thật. Đặt ngay sau predict() để lưu đúng ảnh model vừa nhìn thấy, kể
+        # cả những lượt bị từ chối.
+        if liveness_capture.enabled:
+            liveness_capture.record(
+                frame=frame,
+                bbox=face.get("bbox"),
+                crop=crop,
+                result=liv,
+                source=source,
+            )
         liveness = {
             "is_real": bool(liv.is_real),
             "real_score": float(liv.real_score),
@@ -290,30 +324,58 @@ class FaceController:
             "liveness": liveness,
         }
 
-    def identify_from_preview(self) -> dict[str, Any]:
+    def identify_from_preview(self, action: str = "") -> dict[str, Any]:
+        """Nhận diện trên khung hình mới nhất và ghi một dòng số liệu.
+
+        ``action`` (check_in / check_out) chỉ để ghi vào số liệu. Mọi lượt đều
+        được ghi, kể cả lượt thất bại hay ném lỗi — đó cũng là số liệu cần đếm.
+        """
+        started_at = datetime.now()
+        t0 = time.perf_counter()
+        timings: dict[str, float] = {}
+        result: dict[str, Any] | None = None
+        try:
+            result = self._identify(timings)
+            return result
+        finally:
+            timings["total_ms"] = (time.perf_counter() - t0) * 1000.0
+            identify_log.record(
+                started_at=started_at,
+                action=action,
+                result=result,
+                timings=timings,
+            )
+
+    def _identify(self, timings: dict[str, float]) -> dict[str, Any]:
         with self._lock:
             frame = self._latest_frame
             if frame is None:
                 if not self.refresh_preview_frame():
-                    return {"ok": False, "message": "Không đọc được ảnh từ camera"}
+                    return {
+                        "ok": False,
+                        "status": "no_frame",
+                        "message": "Không đọc được ảnh từ camera",
+                    }
                 frame = self._latest_frame
             if frame is None:
-                return {"ok": False, "message": "Không có khung hình"}
+                return {"ok": False, "status": "no_frame", "message": "Không có khung hình"}
             frame = frame.copy()
 
-        proc = self.process_face_frame(frame)
+        proc = self.process_face_frame(frame, timings=timings)
         if not proc["ok"]:
             self._last_identified = None
             return {**proc, "ok": False}
 
         emb = proc["embedding"]
         # Use voting mechanism from settings
+        t0 = time.perf_counter()
         best = self.store.find_best_match(
             embedding=emb,
             n_results=settings.VOTING_K,
             min_votes=settings.VOTING_MIN_VOTES,
             model_name=self.model_name,
         )
+        timings["match_ms"] = (time.perf_counter() - t0) * 1000.0
 
         distance = best.distance if best else None
         candidate = f"{best.user_name}#{best.user_id}" if best else None
@@ -428,7 +490,7 @@ class FaceController:
                     "message": "Không có khung hình",
                 }
             frame = frame.copy()
-        return self.process_face_frame(frame)
+        return self.process_face_frame(frame, source="register")
 
     def capture_embedding_batch(self, batch_size: int) -> dict[str, Any]:
         """Capture and process a small registration batch."""

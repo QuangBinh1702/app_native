@@ -16,6 +16,11 @@ data/attendance_sync_queue.sqlite3-*
 docs
 # Lựa chọn giao diện của từng máy — không phải cấu hình chung của dự án
 data/ui_prefs.json
+# Bộ dữ liệu liveness thu tại chỗ: hàng nghìn ảnh khuôn mặt, vừa nặng vừa là
+# dữ liệu cá nhân — không đẩy lên repo.
+data/liveness_ds/
+# Số liệu từng lượt nhận diện — có tên người, chỉ để phân tích trên máy.
+data/identify_logs/
 # SQLite runtime database
 data/hr_robot.db
 data/hr_robot.db-shm

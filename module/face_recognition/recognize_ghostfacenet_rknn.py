@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import cv2
 import numpy as np
 
 from config.settings import GHOSTFACENET_NPU_CORE_MASK, GHOSTFACENET_RKNN_PATH
@@ -27,28 +26,7 @@ class GhostFaceNetRKNNRecognizer(MobileFaceNetRKNNRecognizer):
         """
         Extract a GhostFaceNet embedding.
 
-        The project GhostFace RKNN conversion keeps NHWC inputs without RKNN
-        mean/std config, so runtime must feed normalized RGB float input.
+        The RKNN conversion embeds RGB / 255 normalization, so the shared
+        recognizer supplies an RGB uint8 NHWC tensor.
         """
-        face_rgb = cv2.cvtColor(aligned_face, cv2.COLOR_BGR2RGB)
-        input_data = np.expand_dims(face_rgb.astype(np.float32) / 255.0, axis=0)
-
-        with self._lock:
-            outputs = self.rknn.inference(inputs=[input_data])
-        if outputs is None:
-            print(f"[{self.model_label}] Inference returned None")
-            return None
-
-        embedding = outputs[0][0]
-        if not np.all(np.isfinite(embedding)):
-            print(
-                f"[{self.model_label}] Invalid embedding: contains NaN or infinite values"
-            )
-            return None
-
-        norm = np.linalg.norm(embedding)
-        if not np.isfinite(norm) or norm <= 0:
-            print(f"[{self.model_label}] Invalid embedding norm: {norm}")
-            return None
-
-        return embedding / norm
+        return super().extract_embedding(aligned_face)

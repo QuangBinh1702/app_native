@@ -1248,12 +1248,12 @@ class MainWindow(QWidget):
         )
 
     def _on_clock_in(self) -> None:
-        self._identify_then_submit("Check-in", self.controller.clock_in)
+        self._identify_then_submit("Check-in", self.controller.clock_in, "check_in")
 
     def _on_clock_out(self) -> None:
-        self._identify_then_submit("Check-out", self.controller.clock_out)
+        self._identify_then_submit("Check-out", self.controller.clock_out, "check_out")
 
-    def _identify_then_submit(self, title: str, action) -> None:
+    def _identify_then_submit(self, title: str, action, log_action: str) -> None:
         """Một chạm: nhận diện xong là gửi luôn check-in/check-out.
 
         Nhận diện chạy trên luồng AI, còn HTTP chạy trên luồng mạng riêng —
@@ -1279,7 +1279,7 @@ class MainWindow(QWidget):
             title="ĐANG NHẬN DIỆN",
         )
         self._identify_future = self._executor.submit(
-            self.controller.identify_from_preview
+            self.controller.identify_from_preview, log_action
         )
 
     def _continue_attendance_after_identify(self, res: dict) -> None:

@@ -112,7 +112,7 @@ FACE_TRACK_IOU_THRESHOLD = 0.30
 # ========== Face Liveness ==========
 LIVENESS_RKNN_PATH = os.getenv("LIVENESS_RKNN_PATH", str(MODELS_DIR / "anti_spoof.rknn"))
 LIVENESS_ONNX_PATH = str(MODELS_DIR / "anti_spoof.onnx")
-LIVENESS_THRESHOLD = 0.5
+LIVENESS_THRESHOLD = float(os.getenv("LIVENESS_THRESHOLD", "0.5"))
 LIVENESS_CROP_SCALE = float(os.getenv("LIVENESS_CROP_SCALE", "2.7"))
 LIVENESS_REAL_CLASS_INDEX = int(os.getenv("LIVENESS_REAL_CLASS_INDEX", "0"))
 # Set 0 for [real, fake] models, 1 for [fake, real] models.
@@ -120,6 +120,25 @@ RECOGNIZE_FAKE_FACES = os.getenv("RECOGNIZE_FAKE_FACES", "true").lower() == "tru
 # Keep identity matching visible for spoof attempts, but never allow attendance actions.
 LIVENESS_INPUT_SIZE = (128, 128)
 USE_LIVENESS = os.getenv("USE_LIVENESS", "true").lower() == "true"
+
+# --- Thu thập dữ liệu để chọn ngưỡng liveness ---
+# Ngưỡng 0.5 hiện tại nằm đúng chỗ model phân vân nhất, và chưa ai đo được nó
+# sai bao nhiêu trên mẫu giả mạo thật. Bật phần này để mỗi lượt chấm liveness
+# ghi lại đúng ảnh mà model nhìn thấy kèm điểm số, rồi dùng
+# scratch/analyze_liveness.py tính ngưỡng từ số liệu thay vì đoán.
+# Để trống = tắt hoàn toàn, không tốn một phép tính nào.
+LIVENESS_CAPTURE_DIR = os.getenv("LIVENESS_CAPTURE_DIR", "").strip()
+# Nhãn gán cho mọi mẫu thu trong phiên chạy này. Chạy một phiên với
+# LIVENESS_CAPTURE_LABEL=real (mặt thật), một phiên với =spoof (giơ điện thoại)
+# là có bộ dữ liệu đã gán nhãn sẵn, khỏi phải ngồi phân loại tay.
+LIVENESS_CAPTURE_LABEL = (
+    os.getenv("LIVENESS_CAPTURE_LABEL", "unlabeled").strip() or "unlabeled"
+)
+
+# ========== Số liệu nhận diện ==========
+# Mỗi lượt bấm Check-in / Check-out ghi một dòng CSV (thời gian từng bước,
+# % khớp, thật/giả...), mỗi ngày một file.
+IDENTIFY_LOG_DIR = DATA_DIR / "identify_logs"
 
 # ========== Attendance ==========
 CHECKIN_COOLDOWN_SECONDS = int(os.getenv("CHECKIN_COOLDOWN_SECONDS", "300"))  # 5 min

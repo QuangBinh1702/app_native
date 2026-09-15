@@ -17,7 +17,7 @@ from config.settings import (
 from module.face_liveness.liveness_contract import (
     LivenessResult,
     decode_binary_liveness_scores,
-    prepare_onnx_liveness_input,
+    prepare_rknn_liveness_input,
 )
 
 
@@ -79,8 +79,15 @@ class MiniFASNetRKNNLiveness:
         )
 
     def predict(self, face_crop: np.ndarray) -> LivenessResult:
-        # anti_spoof.rknn preserves its ONNX input contract: float32 RGB NCHW.
-        input_data = prepare_onnx_liveness_input(face_crop, self.input_size)
+        # uint8 RGB NHWC — chuẩn hoá đã nằm sẵn trong anti_spoof.rknn.
+        #
+        # Đừng đổi sang tensor float NCHW như bản ONNX: RKNNLite mặc định hiểu
+        # tensor 4 chiều là NHWC rồi tự transpose sang layout NCHW của model,
+        # nên đưa (1,3,128,128) vào là ảnh bị hiểu thành H=3, W=128, C=128 và
+        # vỡ hoàn toàn. Đo trên board RK3588S ngày 2026-08-25, cùng một khuôn
+        # mặt thật: NHWC uint8 cho real=0.980 (ONNX: 0.981), còn NCHW float
+        # cho real=0.013 — tức mọi người thật đều bị báo giả mạo.
+        input_data = prepare_rknn_liveness_input(face_crop, self.input_size)
         return self.predict_input(input_data)
 
     def predict_input(self, input_data: np.ndarray) -> LivenessResult:
